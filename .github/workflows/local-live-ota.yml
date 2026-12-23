@@ -1,0 +1,132 @@
+name: Local Live OTA build
+
+on:
+  push:
+    branches: [local-live]
+    paths:
+      - "daemon/**"
+      - "scripts/prepare_local_live_manifest.py"
+      - ".github/workflows/local-live-ota.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: local-live-ota
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read and validate daemon version
+        shell: bash
+        run: |
+          VERSION="$(python3 - <<'PY'
+          import pathlib, re
+          text = pathlib.Path('daemon/src/main.cpp').read_text()
+          m = re.search(r'kFirmwareVersion\s*=\s*"([^"]+)"', text)
+          if not m or not re.fullmatch(r'\d+\.\d+\.\d+', m.group(1)):
+              raise SystemExit('Invalid kFirmwareVersion')
+          print(m.group(1))
+          PY
+          )"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=v$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/tools/home_assistant/go.mod
+          cache-dependency-path: daemon/tools/home_assistant/go.sum
+
+      - name: Locate preinstalled Android NDK
+        shell: bash
+        run: |
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK" ] && [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "$ANDROID_SDK_ROOT/ndk" ]; then
+            NDK="$(find "$ANDROID_SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d | sort -r | head -n1)"
+          fi
+          if [ -z "$NDK" ] || [ ! -f "$NDK/build/cmake/android.toolchain.cmake" ]; then
+            echo "Android NDK not found" >&2
+            exit 1
+          fi
+          echo "NDK_PATH=$NDK" >> "$GITHUB_ENV"
+
+      - name: Build Home Assistant installer dependency
+        working-directory: daemon/tools/home_assistant
+        shell: bash
+        run: |
+          export CC="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+          export GOOS=android GOARCH=arm64 CGO_ENABLED=1
+          go build -tags netcgo -trimpath -ldflags "-s -w -buildid=" -o "$RUNNER_TEMP/openstation-ha-installer" .
+
+      - name: Configure and build arm64 daemon
+        shell: bash
+        run: |
+          cmake -S daemon -B daemon/build-ota \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSTATION_BUILD_TESTS=OFF
+          cmake --build daemon/build-ota -j"$(nproc)"
+
+      - name: Strip and validate artifact
+        shell: bash
+        run: |
+          "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            --strip-unneeded -o "$RUNNER_TEMP/openstationd" daemon/build-ota/openstationd
+          python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path(os.environ['RUNNER_TEMP']) / 'openstationd'
+          data = p.read_bytes()
+          assert data[:4] == b'\x7fELF', 'Not an ELF'
+          assert data[4] == 2 and data[5] == 1, 'Expected little-endian ELF64'
+          assert int.from_bytes(data[18:20], 'little') == 183, 'Expected AArch64 machine'
+          assert 0 < len(data) <= 32 * 1024 * 1024, f'Unexpected size: {len(data)}'
+          version = os.environ['VERSION'].encode() + b'\x00'
+          assert version in data, 'Expected firmware version string missing from binary'
+          print(f'Validated AArch64 openstationd: {len(data)} bytes')
+          PY
+
+      - name: Create or update GitHub Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          NOTES="Custom OTA build from ${GITHUB_SHA} (${GITHUB_REF_NAME}). Wyoming active-session wake chime patch."
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/openstationd"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP/openstationd#openstationd" --clobber
+          else
+            gh release create "$TAG" "$RUNNER_TEMP/openstationd#openstationd" \
+              --target "$GITHUB_SHA" --title "OpenStation $TAG (local OTA)" \
+              --notes "$NOTES" --latest=false
+          fi
+          echo "ASSET_URL=$URL" >> "$GITHUB_ENV"
+
+      - name: Generate manifest
+        run: |
+          python3 scripts/prepare_local_live_manifest.py \
+            --binary "$RUNNER_TEMP/openstationd" \
+            --version "$VERSION" \
+            --url "$ASSET_URL" \
+            --changelog "OpenStation Max $VERSION — custom Wyoming wake chime OTA build from $GITHUB_SHA"
+
+      - name: Commit only OTA manifest
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add firmware/manifest.json
+          if git diff --cached --quiet; then
+            echo "Manifest already current"
+            exit 0
+          fi
+          git commit -m "Update OTA manifest for v$VERSION [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

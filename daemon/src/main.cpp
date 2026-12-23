@@ -116,7 +116,7 @@
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "2.0.29";
+constexpr const char* kFirmwareVersion = "2.0.30";
 constexpr const char* kBtExplicitOffPath = "/data/local/openstation/.bt_explicit_off";
 constexpr const char* kPostOtaWizardPath = "/data/local/openstation/post_ota_wizard.ver";
 constexpr const char* kLastBootedFwPath = "/data/local/openstation/.last_booted_fw_ver";
