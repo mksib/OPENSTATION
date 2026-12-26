@@ -2,6 +2,7 @@
 #include "system/accessibility_component.hpp"
 #include "assistant/cloud_chat.hpp"
 #include "assistant/speech_adapters.hpp"
+#include "assistant/pc_endpoint.hpp"
 #include "assistant/assistant_voices.hpp"
 #include "hw/face_styles.hpp"
 #include "utils/logger.hpp"
@@ -283,7 +284,8 @@ void DaemonConfig::sanitize_and_validate() {
     norm_action(input.remote_play_double, "next", true, false);
 
     if (!is_one_of(assistant.routing, {"live", "pc", "cloud", "chatgpt_oauth"})) assistant.routing = "live";
-    utf8_truncate(assistant.pc_address, 40);
+    utf8_truncate(assistant.pc_address, 512);
+    if (!assistant.pc_api_key.empty() && !pc::header_safe_key(assistant.pc_api_key)) assistant.pc_api_key.clear();
     utf8_truncate(assistant.pc_model, 128);
     utf8_truncate(assistant.cloud_model, 128);
     if (!cloud_chat::valid_provider_id(assistant.cloud_provider))
@@ -801,6 +803,9 @@ json::Value DaemonConfig::to_json() const {
     ast["routing"] = Value::make_str(assistant.routing);
     ast["pcAddress"] = Value::make_str(assistant.pc_address);
     ast["pcModel"] = Value::make_str(assistant.pc_model);
+    ast["pcToolsEnabled"] = Value::make_bool(assistant.pc_tools_enabled);
+    ast["pcApiKey"] = Value::make_str("");
+    ast["pcApiKeySet"] = Value::make_bool(!assistant.pc_api_key.empty());
     ast["sttBackend"] = Value::make_str(assistant.stt_backend);
     ast["ttsBackend"] = Value::make_str(assistant.tts_backend);
     ast["sttUrl"] = Value::make_str(assistant.stt_url);
@@ -1185,8 +1190,10 @@ void DaemonConfig::from_json(const json::Value& v) {
     if (auto* ast = v.get("assistant"); ast && ast->is_obj()) {
         if (auto* x = ast->get("enabled"); x && x->is_bool()) assistant.enabled = x->as_bool();
         if (auto* x = ast->get("routing"); x && x->is_str()) assistant.routing = x->as_str();
+        const std::string old_pc_origin = pc::origin_key(assistant.pc_address);
         if (auto* x = ast->get("pcAddress"); x && x->is_str()) assistant.pc_address = x->as_str();
         if (auto* x = ast->get("pcModel"); x && x->is_str()) assistant.pc_model = x->as_str();
+        if (auto* x = ast->get("pcToolsEnabled"); x && x->is_bool()) assistant.pc_tools_enabled = x->as_bool();
         if (auto* x = ast->get("sttBackend"); x && x->is_str()) assistant.stt_backend = x->as_str();
         if (auto* x = ast->get("ttsBackend"); x && x->is_str()) assistant.tts_backend = x->as_str();
         auto apply_speech_key = [&](const char* key_name, const char* clear_name, std::string& key_ref) {
@@ -1211,6 +1218,9 @@ void DaemonConfig::from_json(const json::Value& v) {
             assistant.stt_api_key.clear();
         if (ast->get("ttsUrl") && !tts_key_replaced && speech::speech_origin(assistant.tts_url) != old_tts_origin)
             assistant.tts_api_key.clear();
+        const bool pc_key_replaced = apply_speech_key("pcApiKey", "pcApiKeyClear", assistant.pc_api_key);
+        if (ast->get("pcAddress") && !pc_key_replaced && pc::origin_key(assistant.pc_address) != old_pc_origin)
+            assistant.pc_api_key.clear();
         if (auto* x = ast->get("ttsVoice"); x && x->is_str() && !speech::trim(x->as_str()).empty())
             assistant.tts_voice = speech::trim(x->as_str());
         if (auto* x = ast->get("ttsModel"); x && x->is_str() && !speech::trim(x->as_str()).empty())
@@ -1658,6 +1668,7 @@ bool DaemonConfig::save() const {
     // Private 0600 file only: raw speech keys (ordinary to_json keeps them masked).
     persisted["assistant"]["sttApiKey"] = json::Value::make_str(assistant.stt_api_key);
     persisted["assistant"]["ttsApiKey"] = json::Value::make_str(assistant.tts_api_key);
+    persisted["assistant"]["pcApiKey"] = json::Value::make_str(assistant.pc_api_key);
     for (const auto& [name,prefs] : saved_listeners) {
         auto& p = persisted["savedListeners"][name];
         p["voice"] = json::Value::make_str(prefs.voice);

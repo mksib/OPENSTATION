@@ -11837,6 +11837,11 @@ fi
                             ev["error"] = json::Value::make_str("Параметры речи: " + sp_err);
                             return HttpResponse::json(ev.dump(-1), 400);
                         }
+                        if (!openstation::speech::validate_pc_patch(ast_p, c.assistant, sp_err)) {
+                            json::Value ev = json::Value::make_obj();
+                            ev["error"] = json::Value::make_str("Параметры ПК: " + sp_err);
+                            return HttpResponse::json(ev.dump(-1), 400);
+                        }
                     }
                     if (loc_v && loc_v->is_obj()) {
                         const bool coords_sent = loc_v->get("lat") || loc_v->get("lon");
@@ -11961,6 +11966,7 @@ fi
                             def_ast.cloud_model = c.assistant.cloud_model;
                             def_ast.pc_address = c.assistant.pc_address;
                             def_ast.pc_model = c.assistant.pc_model;
+                            def_ast.pc_api_key = c.assistant.pc_api_key;
                             // Speech keys only kept together with their matching destinations.
                             def_ast.stt_url = c.assistant.stt_url;
                             def_ast.stt_api_key = c.assistant.stt_api_key;

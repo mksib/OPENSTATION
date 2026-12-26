@@ -127,9 +127,10 @@ int main() {
     assert(parse("какая погода завтра").kind == Kind::Unknown);
     for (auto phrase : {"сделай потише","сделай тише","следующий трек"})
         assert(parse(phrase).kind == Kind::Media);
-    for (auto addr : {"10.0.0.5:8080","192.168.1.8:1234","172.31.0.8:65535"}) assert(valid_pc(addr));
-    for (auto addr : {"example.org:8080","172.32.0.1:8080","192.168.1.8:1234/","192.168.1.8:0",
-                      "127.0.0.1:80","10.0.0.1:65536","10.256.0.1:8080"}) assert(!valid_pc(addr));
+    for (auto addr : {"10.0.0.5:8080","192.168.1.8:1234","172.31.0.8:65535","example.org:8080","172.32.0.1:8080",
+                      "192.168.1.8:1234/","127.0.0.1:80","http://pc.local","https://pc.local","http://[::1]:8080"}) assert(valid_pc(addr));
+    for (auto addr : {"192.168.1.8:0","10.0.0.1:65536","10.256.0.1:8080","192.168.1.8:1234/v1","http://u:p@h:1",
+                      "http://h?x=1","http://h#f","ftp://h:1","pc.local"}) assert(!valid_pc(addr));
     DaemonConfig c;
     c.assistant.memory_notes = {"note_only"};
     c.assistant.gemini_api_key = "private_key";

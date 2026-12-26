@@ -1437,6 +1437,9 @@
       Object.assign(ast, assistantSelection());
       ast.pcAddress = $("astPcAddress").value.trim();
       ast.pcModel = $("astPcModel").value.trim();
+      ast.pcToolsEnabled = $("astPcToolsEnabled")?.checked === true;
+      if ($("astPcApiKeyClear")?.checked) ast.pcApiKey = null;
+      else if ($("astPcApiKey")?.value.trim()) ast.pcApiKey = $("astPcApiKey").value.trim();
       ast.sttBackend = $("astSttBackend")?.value === "custom" ? "custom" : "stock";
       ast.ttsBackend = $("astTtsBackend")?.value === "custom" ? "custom" : "stock";
       ast.sttUrl = $("astSttUrl")?.value.trim() || "";
@@ -2892,11 +2895,17 @@
       if (populateInputs || (!saveTimer && !configPushInFlight && !dirtySections.size && !switchingListener)) {
         syncProfiles(c);
         syncCloud(c);
-        if (populateInputs || !["astPcAddress", "astPcModel", "astOauthProxy"].includes(document.activeElement?.id)) {
+        if (populateInputs || !["astPcAddress", "astPcModel", "astPcToolsEnabled", "astPcApiKey", "astOauthProxy"].includes(document.activeElement?.id)) {
           if (canSyncAssistantChoice()) syncAssistantChoice(c);
           const effRouting = assistantSelection().routing;
           $("astPcAddress").value = c.pcAddress || "";
           $("astPcModel").value = c.pcModel || "";
+          if ($("astPcToolsEnabled")) $("astPcToolsEnabled").checked = c.pcToolsEnabled === true;
+          if ($("astPcApiKey")) {
+            $("astPcApiKey").value = "";
+            $("astPcApiKey").placeholder = c.pcApiKeySet ? "Ключ сохранён (оставьте пустым, чтобы не менять)" : "Не задан";
+          }
+          if ($("astPcApiKeyClear")) $("astPcApiKeyClear").checked = false;
           if ($("astOauthRealtimeModel")) $("astOauthRealtimeModel").value = c.openaiOauthRealtimeModel || "gpt-realtime-1.5";
           if ($("astOauthVoice")) $("astOauthVoice").value = c.openaiOauthVoice || "marin";
           if ($("astOauthModel")) {
@@ -2942,7 +2951,7 @@
         if (deepSeek) info.push(deepSeek.text);
         else if (!c.geminiApiKeySet) info.push("Добавьте ключ Gemini для распознавания голоса");
         if (c.routing === "cloud") info.push(c.cloudKeySet && c.cloudModel ? "Сохранена модель " + c.cloudModel : "Укажите модель и ключ API");
-        if (c.routing === "pc" && !ast.pcConfigured) info.push("Укажите частный IPv4, порт и модель");
+        if (c.routing === "pc" && !ast.pcConfigured) info.push("Укажите адрес ПК (host:port или http(s)://) и модель");
       } else if (!c.geminiApiKeySet) {
         info.push("Нужен ключ Gemini");
       }

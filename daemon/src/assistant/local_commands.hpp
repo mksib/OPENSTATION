@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "assistant/cloud_chat.hpp"
 #include "assistant/session_pair_context.hpp"
+#include "assistant/pc_endpoint.hpp"
 #include "net/http_client.hpp"
 #include <algorithm>
 #include <charconv>
@@ -262,21 +263,11 @@ inline bool uses_internet(QuickCommand command) {
         command == QuickCommand::RadioPlay || command == QuickCommand::RadioNext || command == QuickCommand::RadioPrev;
 }
 
-// A configured PC is an explicit private IPv4 address and TCP port. We construct
-// the only supported path here, rather than accepting arbitrary URLs or redirects.
+// Shared PC origin parser (legacy host:port or http(s):// origin); also backs pcConfigured.
 inline bool valid_pc(const std::string& value) {
-    std::string_view rest(value);
-    int parts[5]{};
-    for (int i=0;i<5;++i) {
-        auto pos = i == 4 ? rest.size() : rest.find(i==3 ? ':' : '.');
-        if (pos == rest.npos || !pos || pos>5 || (pos>1 && rest.front()=='0')) return false;
-        auto r = std::from_chars(rest.data(), rest.data()+pos, parts[i]);
-        if (r.ec != std::errc{} || r.ptr != rest.data()+pos || parts[i]<0 ||
-            parts[i] > (i == 4 ? 65535 : 255)) return false;
-        if (i<4) rest.remove_prefix(pos+1);
-    }
-    return parts[4] > 0 && (parts[0]==10 || (parts[0]==192 && parts[1]==168) ||
-        (parts[0]==172 && parts[1]>=16 && parts[1]<=31));
+    openstation::pc::PcOrigin o;
+    std::string err;
+    return openstation::pc::parse_pc_origin(value, o, err);
 }
 inline json::Value chat_body(const AssistantConfig& cfg, const std::string& text,
                              const SessionPairList& prior_pairs = {}) {
@@ -300,7 +291,7 @@ inline json::Value chat_body(const AssistantConfig& cfg, const std::string& text
         m["content"]=Value::make_str(content);
         messages.push(std::move(m));
     };
-    add("system", hosted
+    add("system", (hosted || (cfg.routing == "pc" && cfg.pc_tools_enabled))
         ? ("Тебя зовут " + cfg.name + ". Ты — голосовой помощник умной колонки OpenStation Max. Отвечай по-русски кратко и по делу. Если переданы инструменты (tools) — обязательно вызывай их для музыки, погоды, таймеров, громкости, поиска, Zigbee и умного дома.")
         : ("Тебя зовут " + cfg.name + ". Ответь по-русски кратко. Ты не управляешь устройствами и не имеешь инструментов."));
     SessionPairList bounded = prior_pairs;
@@ -335,8 +326,13 @@ inline bool make_chat_request(const AssistantConfig& cfg, const std::string& tex
             req.headers["HTTP-Referer"] = "https://github.com/Olegu621/OPENSTATION";
             req.headers["X-Title"] = "OpenStation Max";
         }
-    } else if (cfg.routing == "pc" && valid_pc(cfg.pc_address) && !cfg.pc_model.empty()) {
-        req.url = "http://" + cfg.pc_address + "/v1/chat/completions";
+    } else if (cfg.routing == "pc" && !cfg.pc_model.empty()) {
+        openstation::pc::PcOrigin o;
+        std::string perr;
+        if (!openstation::pc::parse_pc_origin(cfg.pc_address, o, perr)) return false;
+        if (!cfg.pc_api_key.empty() && !openstation::pc::header_safe_key(cfg.pc_api_key)) return false;
+        req.url = o.chat_url;
+        if (!cfg.pc_api_key.empty()) req.headers["Authorization"] = "Bearer " + cfg.pc_api_key;
     } else return false;
     req.method = "POST";
     req.headers["Content-Type"] = "application/json";

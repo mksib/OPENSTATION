@@ -823,6 +823,17 @@
                 <input type="text" id="astPcModel" placeholder="Имя из списка моделей сервера" autocomplete="off" />
               </div>
               <div class="form-row">
+                <label><input type="checkbox" id="astPcToolsEnabled" /> Разрешить инструменты станции модели на ПК (pcToolsEnabled)</label>
+              </div>
+              <div class="form-row">
+                <label for="astPcApiKey">Ключ API ПК (pcApiKey, необязательно)</label>
+                <input type="password" id="astPcApiKey" placeholder="Не задан" autocomplete="new-password" />
+              </div>
+              <div class="form-row">
+                <label><input type="checkbox" id="astPcApiKeyClear" /> Удалить сохранённый ключ ПК</label>
+              </div>
+              <p class="hint">Адрес ПК: старый формат host:port (HTTP) или явный origin http:// / https:// с доменом, IPv4 или [IPv6] (другие пути, логин/пароль в URL, ?query и #fragment запрещены; перенаправления не выполняются). Необязательный ключ pcApiKey отправляется как Bearer только на сервер ПК, хранится скрытым и не выводится в панель. Для инструментов сервер и модель на ПК должны поддерживать function calling (tools): включённые инструменты дают ПК права на управление станцией (музыка, громкость, таймеры, умный дом), поэтому подключайте только доверенный ПК. По http:// запросы и ключ передаются по сети открытым текстом — используйте https:// или изолированную доверенную LAN.</p>
+              <div class="form-row">
                 <label for="astSttBackend">Распознавание речи (STT)</label>
                 <select id="astSttBackend">
                   <option value="stock">Стандартное (GigaAM / облако)</option>

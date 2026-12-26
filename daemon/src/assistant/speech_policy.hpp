@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "assistant/speech_adapters.hpp"
+#include "assistant/pc_endpoint.hpp"
 #include <string>
 
 namespace openstation::speech {
@@ -73,6 +74,35 @@ inline bool validate_speech_patch(const json::Value* ast_patch, const AssistantC
     for (const char* k : {"sttApiKeyClear", "ttsApiKeyClear"}) {
         const auto* v = ast_patch->get(k);
         if (v && !v->is_bool()) { err = std::string(k) + " must be boolean"; return false; }
+    }
+    return true;
+}
+
+inline bool validate_pc_patch(const json::Value* ast_patch, const AssistantConfig& after, std::string& err) {
+    (void)after;
+    if (!ast_patch) return true;
+    if (!ast_patch->is_obj()) { err = "assistant must be an object"; return false; }
+    if (const auto* v = ast_patch->get("pcAddress")) {
+        if (!v->is_str()) { err = "pcAddress must be a string"; return false; }
+        const std::string s = v->as_str();
+        if (!trim(s).empty()) {
+            pc::PcOrigin o;
+            std::string uerr;
+            if (!pc::parse_pc_origin(s, o, uerr)) { err = "invalid pcAddress: " + uerr; return false; }
+        }
+    }
+    if (const auto* v = ast_patch->get("pcToolsEnabled")) {
+        if (!v->is_bool()) { err = "pcToolsEnabled must be boolean"; return false; }
+    }
+    if (const auto* v = ast_patch->get("pcApiKey")) {
+        if (v->is_null()) return true;
+        if (!v->is_str()) { err = "pcApiKey must be a string or null"; return false; }
+        const std::string s = v->as_str();
+        if (trim(s).empty()) return true;
+        if (!pc::header_safe_key(s)) { err = "pcApiKey has invalid header characters"; return false; }
+    }
+    if (const auto* cl = ast_patch->get("pcApiKeyClear")) {
+        if (!cl->is_bool()) { err = "pcApiKeyClear must be boolean"; return false; }
     }
     return true;
 }

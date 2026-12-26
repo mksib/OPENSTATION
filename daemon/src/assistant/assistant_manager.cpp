@@ -2214,7 +2214,7 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
 
     // Enable full OpenAI-compatible function calling for hosted cloud models (e.g. DeepSeek)
     // so users can control music, weather, timers, volume, Zigbee, and smart home directly.
-    const bool use_tools = hosted && static_cast<bool>(cb_.execute_tool);
+    const bool use_tools = (hosted || (cfg.routing == "pc" && cfg.pc_tools_enabled)) && static_cast<bool>(cb_.execute_tool);
     if (!use_tools) {
         base_req.abort_req = &session_abort_;
         auto response = http_perform(base_req);
@@ -2273,6 +2273,8 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
     }
 
     bool tools_supported = tools.is_arr() && !tools.arr_val.empty();
+    bool no_tools_retry_done = false;
+    const Value initial_messages = messages;
     std::map<std::string, int> seen_calls;
     constexpr int kMaxCloudToolRounds = 6;
     for (int round = 0; round < kMaxCloudToolRounds; ++round) {
@@ -2294,13 +2296,19 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         req.abort_req = &session_abort_;
         auto response = http_perform(req);
 
-        // If a custom/older cloud model rejects `tools`, retry transparently without tools once.
-        if (response.status_code == 400 && tools_supported && round == 0 &&
-            (response.body.find("tool") != std::string::npos || response.body.find("function") != std::string::npos)) {
-            LOGW("Assistant", "Cloud model rejected tools (HTTP 400); retrying text-only");
-            tools_supported = false;
-            --round;
-            continue;
+        // On first tools-related HTTP 400 retry once without tools and with a text-only prompt,
+        // retaining conversation context (user/assistant text) and Authorization headers.
+        if (response.status_code == 400 && tools_supported && !no_tools_retry_done) {
+            std::string low = response.body.substr(0, 8192);
+            for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (low.find("tool") != std::string::npos || low.find("function") != std::string::npos) {
+                LOGW("Assistant", "%s model rejected tools (HTTP 400); retrying text-only", hosted ? "Cloud" : "PC");
+                no_tools_retry_done = true;
+                tools_supported = false;
+                messages = initial_messages;
+                --round;
+                continue;
+            }
         }
         if (response.status_code == 401 || response.status_code == 403)
             return "Провайдер отклонил запрос. Проверьте ключ и доступ к модели.";
@@ -2309,7 +2317,7 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         if (response.status_code == 400 || response.status_code == 404)
             return "Проверьте название модели и поддержку Chat Completions.";
         if (!response.ok || response.status_code != 200 || response.truncated)
-            return "Облачная модель недоступна.";
+            return hosted ? "Облачная модель недоступна." : "Модель на ПК недоступна. Проверьте адрес, порт и название модели.";
 
         Value value;
         if (!json::Parser::parse(response.body, value) || !value.is_obj()) {
@@ -2751,7 +2759,7 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     const auto result = cb_.execute_tool("music_control", artist_play_args(artist), &session_abort_);
                     answer = artist_play_error(result);
                     if (answer.empty()) return true;
-                } else if (intent.kind==Kind::Media) {
+                } else if (intent.kind==Kind::Media && !(cfg.routing == "pc" && cfg.pc_tools_enabled && cb_.execute_tool)) {
                     if (uses_internet(intent.media.command) && !gemini && cfg.routing!="cloud" && !oauth_route)
                         answer="Эта команда требует интернета.";
                     else if (cb_.quick_command) { cb_.quick_command(intent.media); answer="Готово"; }
