@@ -11,6 +11,7 @@
 #include "assistant/speaker_classifier.hpp"
 #include "config.hpp"
 #include "hw/framebuffer_hw.hpp"
+#include "hw/playback_drain.hpp"
 #include "plugins/plugin_host_types.hpp"
 #include "utils/json_min.hpp"
 
@@ -44,6 +45,9 @@ struct AssistantCallbacks {
     std::function<std::string(const local_voice::Intent&)> local_command;
     std::function<std::string(const std::string&)> match_manual_scene;
     std::function<bool(uint64_t, const std::string&, bool)> speak_local;
+    // Tracked local_say with drain negotiation; returns false if launcher drain unsupported/unavailable.
+    std::function<bool(uint64_t id, uint64_t epoch, const std::string& text, bool pc)> speak_local_tracked;
+    std::function<DrainTicketInfo(uint64_t ticket_id)> audio_drain_info;
     std::function<void()> stop_remote_capture;
     std::function<bool()> is_music_playing;
     std::function<bool()> is_playback_or_tail_active;
@@ -142,7 +146,8 @@ public:
     bool cancel_empty_remote_turn();
     void stop_session(const std::string& reason = "stop");
     bool send_text_prompt(const std::string& text, const std::string& display_text = "");
-    void local_speech_done(uint64_t id) { { std::lock_guard<std::mutex> lk(tx_mu_); speech_done_.store(id); } tx_cv_.notify_all(); }
+    void local_speech_done(uint64_t id, uint64_t epoch = 0, const std::string& outcome = "");
+    void local_speech_progress(uint64_t id, uint64_t epoch);
     void clear_dialog();
     bool announce_update(const std::string& text);
     void invalidate_warm_gemini(bool reset_backoff = false);
@@ -219,6 +224,9 @@ private:
                   std::vector<ContextTurn> replay_context, SessionStyle style);
     bool route_turn(uint64_t sid, TriggerSource& src, std::string& text,
                     AssistantConfig& cfg, bool announcement, SessionStyle style);
+    enum class DrainWaitResult { Drained, LegacyUnconfirmed, Cancelled, Failed, Timeout, Interrupted };
+    DrainWaitResult wait_reply_drain(uint64_t ticket_id, int64_t session_start_ms, int max_session_sec);
+    bool wait_drain_guard_ms(int ms);
     std::vector<int16_t> capture_voice_for_chat(TriggerSource src,
                                                 bool is_followup = false,
                                                 int followup_wait_ms = 0,
@@ -324,6 +332,8 @@ private:
     std::atomic<uint64_t> session_seq_{0};
     std::atomic<bool> session_abort_{false};
     std::atomic<uint64_t> speech_done_{0};
+    PlaybackDrainTracker drain_tracker_;
+    std::atomic<uint64_t> drain_epoch_seq_{0};
     std::string last_route_;
 
     // Transcript & telemetry state
