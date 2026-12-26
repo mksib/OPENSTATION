@@ -8,6 +8,8 @@
 
 namespace openstation {
 
+struct HttpClientResponse;
+
 struct HttpClientRequest {
     std::string method = "GET";
     std::string url;
@@ -20,8 +22,14 @@ struct HttpClientRequest {
     bool verify_tls = true;
     const std::atomic<bool>* abort_req = nullptr;
     std::function<void(size_t)> on_body_progress;
-    // Optional zero-RAM streaming sink for HTTP 200 non-chunked bodies; return false to abort.
+    // Optional zero-RAM streaming sink for HTTP 200 bodies; return false to abort.
     std::function<bool(const char* data, size_t len)> on_body_chunk;
+    // Opt-in: with on_body_chunk, incrementally decode chunked HTTP 200 bodies into sink.
+    bool stream_chunked = false;
+    // Opt-in: max gap between successful socket reads (also bounds first-byte/header read).
+    int idle_timeout_ms = 0;
+    // Called after response headers are parsed and before body bytes are streamed.
+    std::function<bool(const HttpClientResponse& headers)> on_headers;
     // Optional pre-redirect URL validator; returning false aborts redirect before connecting.
     std::function<bool(const std::string& next_url, std::string& out_error)> allow_redirect;
     // Alternate TCP destination only. Host header, TLS SNI and certificate identity
@@ -38,6 +46,7 @@ struct HttpClientResponse {
     std::map<std::string, std::string> headers; // lower-cased keys
     std::string body;
     bool truncated = false;
+    bool headers_rejected = false;
     std::string error;
 };
 

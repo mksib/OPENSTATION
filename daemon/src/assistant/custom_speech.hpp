@@ -1,0 +1,69 @@
+#pragma once
+
+#include "config.hpp"
+#include "assistant/speech_adapters.hpp"
+#include "assistant/tls_ws_client.hpp"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace openstation {
+
+// HTTP(S) OpenAI-compatible multipart WAV transcription. 10 s deadline, TLS verified, no redirects.
+// On failure returns false and sets a short code-only err (never provider bodies or keys).
+bool http_stt_transcribe(const AssistantConfig& cfg, const std::vector<int16_t>& pcm_16k,
+                         std::string& text, std::string& err, std::atomic<bool>* abort_req);
+
+// Deepgram-compatible streaming WS STT: async connect at capture start, bounded PCM queue,
+// replaceable partials via callback, distinct final segments accumulated in order.
+// Non-blocking push_pcm from capture; finish_and_take_final bounds final wait to <=2 s.
+class CustomWsStt {
+public:
+    CustomWsStt() = default;
+    ~CustomWsStt();
+
+    bool start(const AssistantConfig& cfg, std::string& err,
+               std::function<void(const std::string&)> partial_cb = {});
+    void push_pcm(const int16_t* samples, size_t count);
+    void cancel();
+    std::string finish_and_take_final(std::atomic<bool>* abort_flag);
+    bool overflowed() const { return overflow_.load(); }
+
+private:
+    void worker_loop(speech::WsSttUrl u, std::string key);
+
+    std::mutex q_mu_;
+    std::condition_variable q_cv_;
+    std::deque<std::vector<int16_t>> queue_;
+    size_t queued_samples_ = 0;
+    bool input_done_ = false;
+    bool cancel_ = false;
+
+    std::mutex res_mu_;
+    std::string partial_;
+    std::vector<std::string> finals_;
+    std::function<void(const std::string&)> on_partial_;
+
+    std::thread worker_;
+    TlsWsClient ws_; // worker thread is sole owner of network ops; request_abort() is thread-safe
+    std::atomic<bool> overflow_{false};
+    std::atomic<bool> finished_{false};
+};
+
+// Streams HTTP(S) PCM16 mono 24 kHz via on_pcm(samples, end_of_input) in bounded blocks (~200 ms).
+// Validates headers before playback, decodes HTTP chunked incrementally when opt-in,
+// carries odd byte boundaries between callbacks, rejects empty/truncated PCM and non-PCM bodies.
+// on_pcm returning false aborts the transfer immediately. 5 s first-byte/idle, 45 s segment cap.
+bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
+                    std::atomic<bool>* abort_req,
+                    const std::function<bool(const std::vector<int16_t>&, bool)>& on_pcm,
+                    std::string& err);
+
+} // namespace openstation

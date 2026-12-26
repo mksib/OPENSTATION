@@ -165,6 +165,15 @@ struct AssistantConfig {
     std::string routing = "live"; // live, pc, cloud, chatgpt_oauth (offline/hybrid Vosk modes removed)
     std::string pc_address;
     std::string pc_model;
+    // Ordinary PC chat speech adapters: independent stock/custom selectors.
+    std::string stt_backend = "stock"; // stock | custom
+    std::string tts_backend = "stock"; // stock | custom
+    std::string stt_url;               // http(s) OpenAI transcriptions base or ws(s) Deepgram URL
+    std::string tts_url;               // http(s) OpenAI speech base
+    std::string stt_api_key;           // write-only via public JSON; raw only in private 0600 save
+    std::string tts_api_key;
+    std::string tts_voice = "alloy";
+    std::string tts_model = "tts-1";
     std::string cloud_provider = "deepseek";
     std::string cloud_workspace;
     std::string cloud_base_url;

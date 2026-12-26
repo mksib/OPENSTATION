@@ -1,0 +1,395 @@
+#pragma once
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "utils/json_min.hpp"
+
+namespace openstation::speech {
+
+inline std::string trim(const std::string& s) {
+    const auto b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    const auto e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+inline std::string lower_ascii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// Printable non-space ASCII only: rejects CR, LF, NUL, all controls, spaces and obs-text.
+inline bool valid_api_key(const std::string& key) {
+    if (key.empty() || key.size() > 512) return false;
+    for (unsigned char c : key) {
+        if (c < 0x21 || c > 0x7E) return false;
+    }
+    return true;
+}
+
+inline bool has_url_bad_chars(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c <= 0x20 || c == 0x7F) return true;
+    }
+    return false;
+}
+
+struct HttpBaseUrl {
+    std::string scheme;      // http or https
+    std::string host;        // unbracketed IPv6 or DNS/IPv4
+    std::string host_port;   // bracketed if IPv6, includes :port when non-default
+    int port = 0;
+    std::string base;        // scheme://host[:port] + normalized path (no trailing '/', no trailing /v1)
+    std::string origin;      // canonical scheme://host:port
+
+    std::string stt_endpoint() const { return base + "/v1/audio/transcriptions"; }
+    std::string tts_endpoint() const { return base + "/v1/audio/speech"; }
+};
+
+inline bool parse_host_port(const std::string& authority, int default_port,
+                            std::string& host_out, int& port_out, std::string& host_port_out) {
+    if (authority.empty() || authority.find('@') != std::string::npos) return false;
+    std::string host;
+    std::string port_s;
+    if (authority.front() == '[') {
+        const auto close = authority.find(']');
+        if (close == std::string::npos) return false;
+        host = authority.substr(1, close - 1);
+        if (close + 1 < authority.size()) {
+            if (authority[close + 1] != ':') return false;
+            port_s = authority.substr(close + 2);
+        }
+    } else {
+        if (authority.find(':') != authority.rfind(':')) return false; // raw IPv6 must be bracketed
+        const auto colon = authority.rfind(':');
+        if (colon == std::string::npos) host = authority;
+        else { host = authority.substr(0, colon); port_s = authority.substr(colon + 1); }
+    }
+    if (host.empty() || host.size() > 253) return false;
+    for (char c : host) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (!(std::isalnum(u) || c == '.' || c == '-' || c == '_' || c == ':' || u >= 0x80)) return false;
+    }
+    int port = default_port;
+    if (!port_s.empty()) {
+        for (char c : port_s) if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        if (port_s.size() > 5) return false;
+        port = std::atoi(port_s.c_str());
+        if (port < 1 || port > 65535) return false;
+    } else if (authority.back() == ':') return false;
+    port_out = port;
+    host_out = lower_ascii(host);
+    std::string hp_host = host.find(':') != std::string::npos ? ("[" + host + "]") : host;
+    host_port_out = (port == default_port) ? hp_host : (hp_host + ":" + std::to_string(port));
+    return true;
+}
+
+// Validates HTTP(S) speech base URL; strips trailing slashes and one trailing /v1 exactly once.
+inline bool validate_http_base(const std::string& raw, HttpBaseUrl& out, std::string& err) {
+    out = HttpBaseUrl{};
+    if (raw.empty() || raw.size() > 1024 || has_url_bad_chars(raw)) {
+        err = "invalid speech URL characters";
+        return false;
+    }
+    if (raw.find('#') != std::string::npos || raw.find('?') != std::string::npos) {
+        err = "speech base URL must not contain query or fragment";
+        return false;
+    }
+    const auto scheme_end = raw.find("://");
+    if (scheme_end == std::string::npos) { err = "missing URL scheme"; return false; }
+    std::string scheme = lower_ascii(raw.substr(0, scheme_end));
+    if (scheme != "http" && scheme != "https") { err = "URL scheme must be http or https"; return false; }
+    const int def_port = scheme == "https" ? 443 : 80;
+    const std::string rest = raw.substr(scheme_end + 3);
+    const auto slash = rest.find('/');
+    const std::string authority = rest.substr(0, slash);
+    std::string host, host_port;
+    int port = 0;
+    if (!parse_host_port(authority, def_port, host, port, host_port)) {
+        err = "invalid speech URL host or credentials";
+        return false;
+    }
+    std::string path = slash == std::string::npos ? "" : rest.substr(slash);
+    while (!path.empty() && path.back() == '/') path.pop_back();
+    if (path.size() >= 3 && path.compare(path.size() - 3, 3, "/v1") == 0) {
+        path.resize(path.size() - 3);
+        while (!path.empty() && path.back() == '/') path.pop_back();
+    }
+    out.scheme = scheme;
+    out.host = host;
+    out.port = port;
+    out.host_port = host_port;
+    out.origin = scheme + "://" + lower_ascii(host_port);
+    out.base = out.origin + path;
+    return true;
+}
+
+// Extracts canonical origin from an http(s)/ws(s) URL ("" when unparsable).
+inline std::string speech_origin(const std::string& url) {
+    if (url.empty() || has_url_bad_chars(url)) return {};
+    std::string low = url;
+    for (size_t i = 0; i < 6 && i < low.size(); ++i) low[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(low[i])));
+    if (low.rfind("ws://", 0) == 0 || low.rfind("wss://", 0) == 0) {
+        const bool tls = low.rfind("wss://", 0) == 0;
+        const std::string rest = url.substr(tls ? 6 : 5);
+        const auto end = rest.find_first_of("/?#");
+        std::string host, hp;
+        int port = 0;
+        if (!parse_host_port(rest.substr(0, end), tls ? 443 : 80, host, port, hp)) return {};
+        const std::string scheme = tls ? "wss://" : "ws://";
+        const int def_p = tls ? 443 : 80;
+        std::string hp_norm = (port == def_p) ? (host.find(':') != std::string::npos ? "[" + host + "]" : host)
+                                              : ((host.find(':') != std::string::npos ? "[" + host + "]" : host) + ":" + std::to_string(port));
+        (void)hp;
+        return scheme + hp_norm;
+    }
+    HttpBaseUrl b;
+    std::string err;
+    return validate_http_base(url, b, err) ? b.origin : std::string{};
+}
+
+struct WsSttUrl {
+    bool tls = false;
+    std::string host;
+    int port = 0;
+    std::string path_query; // includes enforced linear16/16k/1ch/interim params, keeps model/language
+};
+
+inline std::string enforce_query_param(const std::string& query, const std::string& key, const std::string& val) {
+    std::string out;
+    size_t pos = 0;
+    while (pos <= query.size() && !query.empty()) {
+        const auto amp = query.find('&', pos);
+        const std::string part = query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
+        const auto eq = part.find('=');
+        const std::string k = lower_ascii(part.substr(0, eq));
+        if (!part.empty() && k != key) {
+            if (!out.empty()) out += '&';
+            out += part;
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    if (!out.empty()) out += '&';
+    return out + key + "=" + val;
+}
+
+inline bool validate_ws_stt_url(const std::string& raw, WsSttUrl& out, std::string& err) {
+    out = WsSttUrl{};
+    if (raw.empty() || raw.size() > 1024 || has_url_bad_chars(raw) || raw.find('#') != std::string::npos) {
+        err = "invalid WS STT URL";
+        return false;
+    }
+    const auto scheme_end = raw.find("://");
+    if (scheme_end == std::string::npos) { err = "missing WS scheme"; return false; }
+    const std::string scheme = lower_ascii(raw.substr(0, scheme_end));
+    if (scheme != "ws" && scheme != "wss") { err = "STT URL scheme must be http(s) or ws(s)"; return false; }
+    out.tls = (scheme == "wss");
+    const std::string rest = raw.substr(scheme_end + 3);
+    const auto slash = rest.find_first_of("/?");
+    const std::string authority = rest.substr(0, slash);
+    std::string host_port;
+    if (!parse_host_port(authority, out.tls ? 443 : 80, out.host, out.port, host_port)) {
+        err = "invalid WS STT host or credentials";
+        return false;
+    }
+    std::string path_q = slash == std::string::npos ? "" : rest.substr(slash);
+    std::string path, query;
+    const auto qpos = path_q.find('?');
+    path = qpos == std::string::npos ? path_q : path_q.substr(0, qpos);
+    query = qpos == std::string::npos ? "" : path_q.substr(qpos + 1);
+    if (path.empty()) path = "/v1/listen";
+    query = enforce_query_param(query, "encoding", "linear16");
+    query = enforce_query_param(query, "sample_rate", "16000");
+    query = enforce_query_param(query, "channels", "1");
+    query = enforce_query_param(query, "interim_results", "true");
+    out.path_query = path + "?" + query;
+    return true;
+}
+
+// UTF-8 safe check: position i is a character boundary (not a continuation byte).
+inline bool utf8_boundary_at(const std::string& s, size_t i) {
+    if (i >= s.size()) return true;
+    return (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80;
+}
+
+inline std::vector<std::string> split_tts_sentences(const std::string& text, size_t max_bytes = 1300) {
+    std::vector<std::string> out;
+    if (max_bytes < 16) max_bytes = 16;
+    auto emit_piece = [&](const std::string& piece_raw) {
+        std::string piece = trim(piece_raw);
+        while (!piece.empty()) {
+            if (piece.size() <= max_bytes) {
+                out.push_back(piece);
+                break;
+            }
+            size_t cut = 0;
+            const size_t min_cut = max_bytes / 3;
+            for (size_t i = max_bytes; i > min_cut; --i) {
+                if (piece[i] == ' ' || piece[i] == '\t' || piece[i] == '\n') { cut = i; break; }
+            }
+            if (cut == 0) {
+                cut = max_bytes;
+                while (cut > 0 && !utf8_boundary_at(piece, cut)) --cut;
+                if (cut == 0) { size_t c = 1; while (c < piece.size() && !utf8_boundary_at(piece, c)) ++c; cut = c; }
+            }
+            const std::string head = trim(piece.substr(0, cut));
+            if (!head.empty()) out.push_back(head);
+            piece = trim(piece.substr(cut));
+        }
+    };
+
+    std::string cur;
+    for (size_t i = 0; i < text.size();) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '\r') { ++i; continue; }
+        if (c == '\n') { emit_piece(cur); cur.clear(); ++i; continue; }
+        if (c == '.' || c == '!' || c == '?') {
+            cur.push_back(text[i++]);
+            // Include repeated terminators ("..." / "?!").
+            while (i < text.size() && (text[i] == '.' || text[i] == '!' || text[i] == '?')) cur.push_back(text[i++]);
+            size_t j = i;
+            while (j < text.size() && (text[j] == ' ' || text[j] == '\t')) ++j;
+            const bool boundary = (i >= text.size() || text[i] == ' ' || text[i] == '\t' || text[i] == '\n');
+            if (boundary) { emit_piece(cur); cur.clear(); }
+            i = j;
+            continue;
+        }
+        // Ellipsis U+2026 followed by space/end.
+        if (i + 3 <= text.size() && c == 0xE2 && static_cast<unsigned char>(text[i + 1]) == 0x80 &&
+            static_cast<unsigned char>(text[i + 2]) == 0xA6) {
+            cur.append(text, i, 3);
+            i += 3;
+            size_t j = i;
+            while (j < text.size() && text[j] == ' ') ++j;
+            const bool boundary = (i >= text.size() || text[i] == ' ' || text[i] == '\n');
+            if (boundary) { emit_piece(cur); cur.clear(); }
+            i = j;
+            continue;
+        }
+        cur.push_back(text[i++]);
+    }
+    emit_piece(cur);
+    return out;
+}
+
+// Raw PCM16 response headers: status 200, identity encoding, raw PCM/octet-stream only.
+inline bool tts_pcm_headers_ok(int status, const std::string& content_type, const std::string& content_encoding) {
+    if (status != 200) return false;
+    std::string enc = lower_ascii(trim(content_encoding));
+    if (!enc.empty() && enc != "identity") return false;
+    std::string ct = lower_ascii(trim(content_type));
+    const auto semi = ct.find(';');
+    if (semi != std::string::npos) ct = trim(ct.substr(0, semi));
+    if (ct.empty() || ct == "application/octet-stream") return !ct.empty();
+    if (ct.find("pcm") != std::string::npos || ct == "audio/l16" || ct == "audio/x-l16") return true;
+    return false;
+}
+
+inline void put_u16le(std::string& s, uint16_t v) {
+    s.push_back(static_cast<char>(v & 0xFF));
+    s.push_back(static_cast<char>((v >> 8) & 0xFF));
+}
+inline void put_u32le(std::string& s, uint32_t v) {
+    for (int i = 0; i < 4; ++i) s.push_back(static_cast<char>((v >> (i * 8)) & 0xFF));
+}
+
+inline std::string make_pcm16_wav(const std::vector<int16_t>& pcm, uint32_t rate = 16000) {
+    const uint32_t data_bytes = static_cast<uint32_t>(pcm.size() * 2);
+    std::string out;
+    out.reserve(44 + data_bytes);
+    out.append("RIFF"); put_u32le(out, 36 + data_bytes); out.append("WAVE");
+    out.append("fmt "); put_u32le(out, 16); put_u16le(out, 1); put_u16le(out, 1);
+    put_u32le(out, rate); put_u32le(out, rate * 2); put_u16le(out, 2); put_u16le(out, 16);
+    out.append("data"); put_u32le(out, data_bytes);
+    for (int16_t s : pcm) put_u16le(out, static_cast<uint16_t>(s));
+    return out;
+}
+
+struct MultipartBody {
+    std::string content_type;
+    std::string body;
+};
+
+inline MultipartBody make_stt_multipart(const std::string& boundary, const std::string& wav) {
+    MultipartBody m;
+    m.content_type = "multipart/form-data; boundary=" + boundary;
+    auto field = [&](const std::string& name, const std::string& value) {
+        m.body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n";
+    };
+    field("model", "whisper-1");
+    field("response_format", "json");
+    m.body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
+              "Content-Type: audio/wav\r\n\r\n";
+    m.body += wav;
+    m.body += "\r\n--" + boundary + "--\r\n";
+    return m;
+}
+
+// Bounded, non-empty transcript from valid OpenAI-style JSON {"text": ...}; "" on failure.
+inline std::string extract_stt_text(const std::string& body, size_t max_text_bytes = 4096) {
+    json::Value v;
+    if (!json::Parser::parse(body, v) || !v.is_obj()) return {};
+    const auto* t = v.get("text");
+    if (!t || !t->is_str()) return {};
+    std::string text = trim(t->as_str());
+    if (text.empty() || text.size() > max_text_bytes) return {};
+    for (unsigned char c : text) if (c == 0) return {};
+    return text;
+}
+
+enum class WsSttMsgEffect { Ignored, PartialUpdated, FinalAdded };
+
+// Deepgram-compatible Results: partials replace current partial, is_final appends distinct segment.
+inline WsSttMsgEffect apply_deepgram_message(const std::string& payload,
+                                            std::string& partial, std::vector<std::string>& finals) {
+    json::Value v;
+    if (!json::Parser::parse(payload, v) || !v.is_obj()) return WsSttMsgEffect::Ignored;
+    const auto* type = v.get("type");
+    if (!type || !type->is_str() || type->as_str() != "Results") return WsSttMsgEffect::Ignored;
+    const auto* ch = v.get("channel");
+    const auto* alts = ch && ch->is_obj() ? ch->get("alternatives") : nullptr;
+    if (!alts || !alts->is_arr() || alts->arr_val.empty()) return WsSttMsgEffect::Ignored;
+    const auto* tr = alts->arr_val.front().get("transcript");
+    if (!tr || !tr->is_str()) return WsSttMsgEffect::Ignored;
+    std::string transcript = trim(tr->as_str());
+    const auto* fin = v.get("is_final");
+    const bool is_final = fin && fin->as_bool(false);
+    if (is_final) {
+        partial.clear();
+        if (transcript.empty()) return WsSttMsgEffect::Ignored;
+        // Skip an exact repeat of the most recent final segment.
+        if (!finals.empty() && lower_ascii(finals.back()) == lower_ascii(transcript)) return WsSttMsgEffect::Ignored;
+        finals.push_back(std::move(transcript));
+        return WsSttMsgEffect::FinalAdded;
+    }
+    partial = std::move(transcript); // replaceable, never accumulated
+    return WsSttMsgEffect::PartialUpdated;
+}
+
+inline std::string deepgram_final_transcript(const std::vector<std::string>& finals,
+                                            const std::string& trailing_partial) {
+    std::string out;
+    for (const auto& f : finals) {
+        if (f.empty()) continue;
+        if (!out.empty()) out.push_back(' ');
+        out += f;
+    }
+    if (!trailing_partial.empty() &&
+        (finals.empty() || lower_ascii(finals.back()) != lower_ascii(trailing_partial))) {
+        if (!out.empty()) out.push_back(' ');
+        out += trailing_partial;
+    }
+    return trim(out);
+}
+
+// Custom STT retry policy: never fall back on cancellation or silence.
+inline bool custom_stt_allow_fallback(bool pcm_nonempty, bool aborted_or_muted) {
+    return pcm_nonempty && !aborted_or_muted;
+}
+
+} // namespace openstation::speech

@@ -822,6 +822,52 @@
                 <label for="astPcModel">Название модели на ПК</label>
                 <input type="text" id="astPcModel" placeholder="Имя из списка моделей сервера" autocomplete="off" />
               </div>
+              <div class="form-row">
+                <label for="astSttBackend">Распознавание речи (STT)</label>
+                <select id="astSttBackend">
+                  <option value="stock">Стандартное (GigaAM / облако)</option>
+                  <option value="custom">Свой сервис (HTTP OpenAI или WebSocket Deepgram)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="astSttUrl">Адрес STT (sttUrl)</label>
+                <input type="text" id="astSttUrl" placeholder="http://192.168.1.20:8000/v1 или ws://192.168.1.20:8080/v1/listen" autocomplete="off" />
+              </div>
+              <div class="form-row">
+                <label for="astSttApiKey">Ключ STT (необязательно)</label>
+                <input type="password" id="astSttApiKey" placeholder="Оставьте пустым, чтобы не менять" autocomplete="new-password" />
+              </div>
+              <div class="form-row">
+                <label><input type="checkbox" id="astSttApiKeyClear" /> Удалить сохранённый ключ STT</label>
+              </div>
+              <div class="form-row">
+                <label for="astTtsBackend">Озвучка ответов (TTS)</label>
+                <select id="astTtsBackend">
+                  <option value="stock">Стандартная (локальный синтез на станции)</option>
+                  <option value="custom">Свой сервис (HTTP OpenAI, поток PCM)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="astTtsUrl">Адрес TTS (ttsUrl)</label>
+                <input type="text" id="astTtsUrl" placeholder="http://192.168.1.20:8000/v1" autocomplete="off" />
+              </div>
+              <div class="form-row">
+                <label for="astTtsVoice">Голос TTS (ttsVoice)</label>
+                <input type="text" id="astTtsVoice" placeholder="alloy" autocomplete="off" />
+              </div>
+              <div class="form-row">
+                <label for="astTtsModel">Модель TTS (ttsModel)</label>
+                <input type="text" id="astTtsModel" placeholder="tts-1" autocomplete="off" />
+              </div>
+              <div class="form-row">
+                <label for="astTtsApiKey">Ключ TTS (необязательно)</label>
+                <input type="password" id="astTtsApiKey" placeholder="Оставьте пустым, чтобы не менять" autocomplete="new-password" />
+              </div>
+              <div class="form-row">
+                <label><input type="checkbox" id="astTtsApiKeyClear" /> Удалить сохранённый ключ TTS</label>
+              </div>
+              <p class="hint">Форматы: HTTP STT — POST {sttUrl}/v1/audio/transcriptions (WAV 16 кГц mono, model=whisper-1); WS STT — полный Deepgram-совместимый адрес (путь /v1/listen по умолчанию, параметры model/language сохраняются). HTTP TTS — POST {ttsUrl}/v1/audio/speech с response_format=pcm (PCM16 24 кГц потоком, голос по умолчанию alloy, модель tts-1). Ключи: Authorization Bearer для HTTP, Token для WS; пустое поле ключа сохраняет старый, смена адреса (origin) сбрасывает ключ без нового.</p>
+              <p class="hint">Локальный запасной вариант: при ошибке своего STT станция один раз пробует GigaAM на сохранённом аудио (без повторной облачной загрузки). При ошибке своего TTS станция озвучивает текущее и следующие предложения штатной речью. При http:// или ws:// речь и ключи передаются по сети без шифрования — используйте только доверенную локальную сеть (для шифрования нужны https:// и wss://).</p>
               <p class="hint">Нужен сервер с API OpenAI по HTTP в доверенной домашней сети. Станция добавит /v1/chat/completions. Текст передаётся без шифрования.</p>
             </div>
             <div id="astCloudFields" hidden>

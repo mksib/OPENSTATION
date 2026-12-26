@@ -1,5 +1,6 @@
 #include "assistant/gemini_free_tier.hpp"
 #include "assistant/room_light.hpp"
+#include "assistant/speech_policy.hpp"
 #include <sstream>
 #include <set>
 #include "assistant/assistant_intents.hpp"
@@ -4468,6 +4469,10 @@ int main(int argc, char** argv) {
         // hold=true: a streamed reply keeps the stream open through short underruns
         audio.play_pcm(samples, frames, rate, ch, /*hold=*/true, hold_id);
     };
+    acb.play_pcm_tagged = [&](const int16_t* samples, size_t frames, int rate, int ch, uint64_t ticket, bool seal) {
+        audio.play_pcm_tagged(samples, frames, rate, ch, ticket, seal, /*hold=*/true);
+    };
+    acb.playback_queue_depth = [&]() { return audio.playback_queue_depth(); };
     acb.clear_playback = [&]() {
         if (!is_midi) send_udp_json(8086, R"({"cmd":"local_silence"})");
         audio.clear_playback_queue();
@@ -11832,6 +11837,14 @@ fi
                             return HttpResponse::json("{\"error\":\"Сначала отпустите кнопку отключения микрофона на станции\"}", 409);
                     }
                     c.from_json(v);
+                    if (const auto* ast_p = v.get("assistant"); ast_p && ast_p->is_obj()) {
+                        std::string sp_err;
+                        if (!openstation::speech::validate_speech_patch(ast_p, c.assistant, sp_err)) {
+                            json::Value ev = json::Value::make_obj();
+                            ev["error"] = json::Value::make_str("Параметры речи: " + sp_err);
+                            return HttpResponse::json(ev.dump(-1), 400);
+                        }
+                    }
                     if (loc_v && loc_v->is_obj()) {
                         const bool coords_sent = loc_v->get("lat") || loc_v->get("lon");
                         if (!coords_sent && c.location.city != prev_loc_city) {
@@ -11955,6 +11968,11 @@ fi
                             def_ast.cloud_model = c.assistant.cloud_model;
                             def_ast.pc_address = c.assistant.pc_address;
                             def_ast.pc_model = c.assistant.pc_model;
+                            // Speech keys only kept together with their matching destinations.
+                            def_ast.stt_url = c.assistant.stt_url;
+                            def_ast.stt_api_key = c.assistant.stt_api_key;
+                            def_ast.tts_url = c.assistant.tts_url;
+                            def_ast.tts_api_key = c.assistant.tts_api_key;
                         }
                         c.assistant = std::move(def_ast);
                         c.saved_listeners.clear();

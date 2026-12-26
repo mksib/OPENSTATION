@@ -116,9 +116,12 @@ public:
                  bool tls_probe_only = false,
                  const std::vector<std::pair<std::string, std::string>>& extra_headers = {},
                  WsUpgradeInfo* upgrade_info = nullptr,
-                 bool fetch_error_body = false);
+                 bool fetch_error_body = false,
+                 bool use_tls = true);
 
     bool send_text(const std::string& text);
+    bool send_binary(const uint8_t* data, size_t len);
+    bool send_binary(const std::string& bytes);
     bool send_ping(const std::string& payload = "");
     bool send_pong(const std::string& payload);
     void send_close(uint16_t code = 1000);
@@ -168,6 +171,8 @@ private:
     mbedtls_ctr_drbg_context ctr_drbg_{};
     mbedtls_entropy_context entropy_{};
     bool tls_inited_ = false;
+    bool use_tls_ = true;
+    bool drbg_inited_ = false;
 
     std::vector<uint8_t> rx_buf_;
     uint8_t frag_opcode_ = 0;

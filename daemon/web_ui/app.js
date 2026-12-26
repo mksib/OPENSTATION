@@ -1437,6 +1437,16 @@
       Object.assign(ast, assistantSelection());
       ast.pcAddress = $("astPcAddress").value.trim();
       ast.pcModel = $("astPcModel").value.trim();
+      ast.sttBackend = $("astSttBackend")?.value === "custom" ? "custom" : "stock";
+      ast.ttsBackend = $("astTtsBackend")?.value === "custom" ? "custom" : "stock";
+      ast.sttUrl = $("astSttUrl")?.value.trim() || "";
+      ast.ttsUrl = $("astTtsUrl")?.value.trim() || "";
+      ast.ttsVoice = $("astTtsVoice")?.value.trim() || "alloy";
+      ast.ttsModel = $("astTtsModel")?.value.trim() || "tts-1";
+      if ($("astSttApiKeyClear")?.checked) ast.sttApiKey = null;
+      else if ($("astSttApiKey")?.value.trim()) ast.sttApiKey = $("astSttApiKey").value.trim();
+      if ($("astTtsApiKeyClear")?.checked) ast.ttsApiKey = null;
+      else if ($("astTtsApiKey")?.value.trim()) ast.ttsApiKey = $("astTtsApiKey").value.trim();
       const savedAst = state?.config?.assistant || {};
       const validVoiceFor = (v, vpid) => !!v && voicesForProvider(vpid).some((x) => x.id === v);
       const pickedMainVoice = $("astVoice")?.value || "";
@@ -3189,6 +3199,20 @@
           : "Для Gemini используется только основной ключ.";
         if ($("astFollowUp") && document.activeElement !== $("astFollowUp") && !dirtySections.has("followUp")) {
           displayFollowUp(cfgAst.followUpSec ?? 4);
+        }
+        if ($("astSttBackend")) $("astSttBackend").value = cfgAst.sttBackend === "custom" ? "custom" : "stock";
+        if ($("astTtsBackend")) $("astTtsBackend").value = cfgAst.ttsBackend === "custom" ? "custom" : "stock";
+        if ($("astSttUrl") && document.activeElement !== $("astSttUrl")) $("astSttUrl").value = cfgAst.sttUrl || "";
+        if ($("astTtsUrl") && document.activeElement !== $("astTtsUrl")) $("astTtsUrl").value = cfgAst.ttsUrl || "";
+        if ($("astTtsVoice") && document.activeElement !== $("astTtsVoice")) $("astTtsVoice").value = cfgAst.ttsVoice || "alloy";
+        if ($("astTtsModel") && document.activeElement !== $("astTtsModel")) $("astTtsModel").value = cfgAst.ttsModel || "tts-1";
+        for (const [inpId, clrId, isSet] of [["astSttApiKey", "astSttApiKeyClear", cfgAst.sttApiKeySet], ["astTtsApiKey", "astTtsApiKeyClear", cfgAst.ttsApiKeySet]]) {
+          const inp = $(inpId);
+          if (inp && document.activeElement !== inp) {
+            inp.value = "";
+            inp.placeholder = isSet ? "Ключ сохранён — оставьте пустым" : "Ключ не задан";
+          }
+          if ($(clrId)) $(clrId).checked = false;
         }
         if ($("astMaxSess")) $("astMaxSess").value = cfgAst.maxSessionSec ?? 120;
         if (Array.isArray(cfgAst.memoryNotes)) {

@@ -2222,6 +2222,9 @@ void AudioEngine::play_pcm_impl(const int16_t* samples, size_t frame_count, int 
                                bool hold, uint32_t hold_id, bool clocked, int64_t room_session,
                                uint64_t drain_ticket, bool ticket_seal, WyomingTtsResampler* wyoming) {
     if (!samples || frame_count == 0 || sample_rate <= 0 || channels <= 0) return;
+    if (drain_ticket != 0) {
+        drain_tracker_.open(drain_ticket, {0, 0, drain_ticket}, steady_now_ms());
+    }
 
     FirstSoundCallback first_sound;
     {

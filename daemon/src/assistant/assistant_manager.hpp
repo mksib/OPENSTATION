@@ -40,6 +40,9 @@ enum class AssistantState {
 
 struct AssistantCallbacks {
     std::function<void(const int16_t* samples, size_t frames, int rate, int channels, uint32_t hold_id)> play_pcm;
+    // Tagged cancellable PCM playback tracked by AudioEngine drain tickets (custom TTS segments).
+    std::function<void(const int16_t* samples, size_t frames, int rate, int channels, uint64_t ticket, bool seal)> play_pcm_tagged;
+    std::function<size_t()> playback_queue_depth;
     std::function<void()> clear_playback;
     std::function<void(const QuickAction&)> quick_command;
     std::function<std::string(const local_voice::Intent&)> local_command;
@@ -230,7 +233,10 @@ private:
     std::vector<int16_t> capture_voice_for_chat(TriggerSource src,
                                                 bool is_followup = false,
                                                 int followup_wait_ms = 0,
-                                                int vad_silence_ms = 900);
+                                                int vad_silence_ms = 900,
+                                                const std::function<void(const int16_t*, size_t)>& on_batch = {});
+    DrainWaitResult speak_custom_tts_pc(uint64_t sid, unsigned turn, const AssistantConfig& cfg,
+                                        const std::string& answer, int64_t route_start_ms);
     std::string chat_completion(const AssistantConfig&, const std::string&);
     void abort_active_session_locked();
     void start_voice_stop_worker();
@@ -334,6 +340,7 @@ private:
     std::atomic<uint64_t> speech_done_{0};
     PlaybackDrainTracker drain_tracker_;
     std::atomic<uint64_t> drain_epoch_seq_{0};
+    std::atomic<uint64_t> tts_ticket_seq_{1};
     std::string last_route_;
 
     // Transcript & telemetry state

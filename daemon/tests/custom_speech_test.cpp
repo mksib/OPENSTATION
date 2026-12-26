@@ -1,0 +1,345 @@
+#include "assistant/custom_speech.hpp"
+#include "net/http_client.hpp"
+#include "utils/base64.hpp"
+#include "mbedtls/sha1.h"
+
+#include <arpa/inet.h>
+#include <assert.h>
+#include <chrono>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+using namespace openstation;
+
+static void send_all(int fd, const std::string& s) {
+    size_t off = 0;
+    while (off < s.size()) {
+        ssize_t n = ::send(fd, s.data() + off, s.size() - off, MSG_NOSIGNAL);
+        if (n <= 0) return;
+        off += static_cast<size_t>(n);
+    }
+}
+
+static std::string read_headers(int fd) {
+    std::string s;
+    char b[1024];
+    while (s.find("\r\n\r\n") == std::string::npos && s.size() < 65536) {
+        ssize_t n = ::recv(fd, b, sizeof(b), 0);
+        if (n <= 0) break;
+        s.append(b, static_cast<size_t>(n));
+    }
+    return s;
+}
+
+struct TcpOnce {
+    int listen_fd = -1;
+    int port = 0;
+    std::thread th;
+
+    explicit TcpOnce(const std::function<void(int)>& body) {
+        listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        assert(listen_fd >= 0);
+        int one = 1;
+        setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert(::bind(listen_fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
+        socklen_t len = sizeof(a);
+        assert(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&a), &len) == 0);
+        port = ntohs(a.sin_port);
+        assert(::listen(listen_fd, 4) == 0);
+        th = std::thread([this, body]() {
+            int fd = ::accept(listen_fd, nullptr, nullptr);
+            if (fd >= 0) {
+                struct timeval tv{5, 0};
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                body(fd);
+                ::close(fd);
+            }
+            ::close(listen_fd);
+        });
+    }
+    ~TcpOnce() { if (th.joinable()) th.join(); }
+};
+
+static std::string header_val(const std::string& req, const std::string& key) {
+    const std::string pat = key + ": ";
+    const auto p = req.find(pat);
+    if (p == std::string::npos) return {};
+    const auto e = req.find("\r\n", p);
+    return req.substr(p + pat.size(), e - p - pat.size());
+}
+
+static bool ws_send_frame(int fd, uint8_t op, const std::string& payload) {
+    std::string f;
+    f.push_back(static_cast<char>(0x80 | op));
+    if (payload.size() < 126) f.push_back(static_cast<char>(payload.size()));
+    else {
+        f.push_back(static_cast<char>(126));
+        f.push_back(static_cast<char>((payload.size() >> 8) & 0xFF));
+        f.push_back(static_cast<char>(payload.size() & 0xFF));
+    }
+    f += payload;
+    size_t off = 0;
+    while (off < f.size()) {
+        ssize_t n = ::send(fd, f.data() + off, f.size() - off, MSG_NOSIGNAL);
+        if (n <= 0) return false;
+        off += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+static bool ws_read_client_frame(int fd, uint8_t& op, std::string& payload) {
+    uint8_t h[2];
+    auto rd_exact = [&](void* dst, size_t n) {
+        size_t got = 0;
+        while (got < n) {
+            ssize_t r = ::recv(fd, static_cast<char*>(dst) + got, n - got, 0);
+            if (r <= 0) return false;
+            got += static_cast<size_t>(r);
+        }
+        return true;
+    };
+    if (!rd_exact(h, 2)) return false;
+    op = h[0] & 0x0F;
+    bool masked = (h[1] & 0x80) != 0;
+    uint64_t len = h[1] & 0x7F;
+    if (len == 126) { uint8_t e[2]; if (!rd_exact(e, 2)) return false; len = (uint64_t(e[0]) << 8) | e[1]; }
+    else if (len == 127) { uint8_t e[8]; if (!rd_exact(e, 8)) return false; len = 0; for (int i = 0; i < 8; ++i) len = (len << 8) | e[i]; }
+    assert(len < (16u << 20));
+    uint8_t mask[4] = {0, 0, 0, 0};
+    if (masked && !rd_exact(mask, 4)) return false;
+    payload.resize(static_cast<size_t>(len));
+    if (len && !rd_exact(payload.data(), len)) return false;
+    if (masked) for (size_t i = 0; i < len; ++i) payload[i] ^= static_cast<char>(mask[i & 3]);
+    return true;
+}
+
+int main() {
+    // 1) HTTP STT multipart POST, /v1 normalization, Bearer, secret-safe error.
+    {
+        std::string captured;
+        TcpOnce srv([&](int fd) {
+            std::string req = read_headers(fd);
+            const auto cl = req.find("Content-Length: ");
+            size_t body_len = cl == std::string::npos ? 0 : std::strtoul(req.c_str() + cl + 16, nullptr, 10);
+            size_t hdr_end = req.find("\r\n\r\n") + 4;
+            while (req.size() - hdr_end < body_len) {
+                char b[4096];
+                ssize_t n = ::recv(fd, b, sizeof(b), 0);
+                if (n <= 0) break;
+                req.append(b, static_cast<size_t>(n));
+            }
+            captured = req;
+            const std::string js = R"({"text":"  привет пк "})";
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                         std::to_string(js.size()) + "\r\nConnection: close\r\n\r\n" + js);
+        });
+        AssistantConfig cfg;
+        cfg.stt_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1/";
+        cfg.stt_api_key = "STT_LOOPBACK_KEY";
+        std::vector<int16_t> pcm(1600, 1234);
+        std::string text, err;
+        assert(http_stt_transcribe(cfg, pcm, text, err, nullptr));
+        assert(text == "привет пк");
+        srv.th.join();
+        assert(captured.find("POST /v1/audio/transcriptions HTTP/1.1\r\n") == 0);
+        assert(captured.find("Authorization: Bearer STT_LOOPBACK_KEY\r\n") != std::string::npos);
+        assert(captured.find("name=\"file\"; filename=\"audio.wav\"") != std::string::npos);
+        assert(captured.find("RIFF") != std::string::npos && captured.find("WAVE") != std::string::npos);
+    }
+    {
+        TcpOnce srv([&](int fd) {
+            (void)read_headers(fd);
+            send_all(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 5\r\nConnection: close\r\n\r\ndenied");
+        });
+        AssistantConfig cfg;
+        cfg.stt_url = "http://127.0.0.1:" + std::to_string(srv.port);
+        cfg.stt_api_key = "CANARY_SECRET_NEVER_LEAK";
+        std::string text, err;
+        assert(!http_stt_transcribe(cfg, std::vector<int16_t>(100, 1), text, err, nullptr));
+        assert(err.find("CANARY_SECRET_NEVER_LEAK") == std::string::npos && text.empty());
+    }
+
+    // 2) TTS PCM streaming: chunked transfer split at odd byte boundaries, exact sample reconstruction.
+    {
+        std::vector<int16_t> src(15000);
+        for (size_t i = 0; i < src.size(); ++i) src[i] = static_cast<int16_t>((i % 300) - 150);
+        std::string raw;
+        for (int16_t v : src) {
+            const uint16_t u = static_cast<uint16_t>(v);
+            raw.push_back(static_cast<char>(u & 0xFF));
+            raw.push_back(static_cast<char>((u >> 8) & 0xFF));
+        }
+        TcpOnce srv([&](int fd) {
+            (void)read_headers(fd);
+            std::string hdr = "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm; rate=24000\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            send_all(fd, hdr);
+            // Odd-sized HTTP chunks so PCM samples straddle chunk and TCP boundaries.
+            size_t pos = 0;
+            const size_t sizes[] = {1, 3, 997, 8191, 500};
+            size_t si = 0;
+            while (pos < raw.size()) {
+                const size_t n = std::min(sizes[si++ % 5], raw.size() - pos);
+                char hex[32];
+                std::snprintf(hex, sizeof(hex), "%zx\r\n", n);
+                send_all(fd, hex);
+                send_all(fd, raw.substr(pos, n));
+                send_all(fd, "\r\n");
+                pos += n;
+            }
+            send_all(fd, "0\r\n\r\n");
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1/";
+        cfg.tts_api_key = "tts_key";
+        std::vector<int16_t> got;
+        int end_calls = 0;
+        std::string err;
+        const bool ok = stream_tts_pcm(cfg, "Тест.", nullptr,
+            [&](const std::vector<int16_t>& p, bool end_in) {
+                got.insert(got.end(), p.begin(), p.end());
+                if (end_in) ++end_calls;
+                return true;
+            }, err);
+        assert(ok);
+        assert(got == src);
+        assert(end_calls == 1);
+    }
+
+    // 3) TTS rejects JSON content-type before playback, and rejects empty/odd-byte PCM.
+    {
+        TcpOnce srv([&](int fd) {
+            (void)read_headers(fd);
+            const std::string b = "{\"error\":\"bad\"}";
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                         std::to_string(b.size()) + "\r\nConnection: close\r\n\r\n" + b);
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port);
+        int calls = 0;
+        std::string err;
+        assert(!stream_tts_pcm(cfg, "Привет", nullptr, [&](const std::vector<int16_t>&, bool) { ++calls; return true; }, err));
+        assert(calls == 0); // rejected in on_headers before body playback
+    }
+    for (const std::string body_bytes : {std::string{}, std::string("\x01\x02\x03", 3)}) {
+        TcpOnce srv([&](int fd) {
+            (void)read_headers(fd);
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: " +
+                         std::to_string(body_bytes.size()) + "\r\nConnection: close\r\n\r\n" + body_bytes);
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port);
+        std::string err;
+        assert(!stream_tts_pcm(cfg, "Привет", nullptr, [](const std::vector<int16_t>&, bool) { return true; }, err));
+    }
+
+    // 4) Idle timeout on http_client (opt-in idle_timeout_ms bounds stalled body before total cap).
+    {
+        TcpOnce srv([&](int fd) {
+            (void)read_headers(fd);
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n\r\nabc");
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        });
+        HttpClientRequest req;
+        req.url = "http://127.0.0.1:" + std::to_string(srv.port) + "/";
+        req.timeout_ms = 5000;
+        req.idle_timeout_ms = 200;
+        const auto resp = http_perform(req);
+        assert(!resp.ok);
+    }
+
+    // 5) Deepgram-compatible plaintext WS STT: binary PCM, partial replacement, distinct finals, clean close.
+    {
+        std::vector<uint8_t> pcm_received;
+        std::vector<std::string> seen_text;
+        std::string upgrade_req;
+        std::mutex mu;
+        TcpOnce srv([&](int fd) {
+            const std::string req = read_headers(fd);
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                upgrade_req = req;
+            }
+            std::string key = header_val(req, "Sec-WebSocket-Key");
+            const std::string guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+            unsigned char sha[20];
+            const std::string src = key + guid;
+            mbedtls_sha1(reinterpret_cast<const unsigned char*>(src.data()), src.size(), sha);
+            const std::string accept = b64::encode(sha, 20);
+            send_all(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
+
+            bool partial1_sent = false, final1_sent = false;
+            uint8_t op = 0;
+            std::string payload;
+            while (ws_read_client_frame(fd, op, payload)) {
+                if (op == 0x08) { ws_send_frame(fd, 0x08, ""); break; }
+                if (op == 0x02) {
+                    std::lock_guard<std::mutex> lk(mu);
+                    pcm_received.insert(pcm_received.end(), payload.begin(), payload.end());
+                    if (!partial1_sent) {
+                        partial1_sent = true;
+                        ws_send_frame(fd, 0x01, R"({"type":"Results","is_final":false,"channel":{"alternatives":[{"transcript":"при"}]}})");
+                        ws_send_frame(fd, 0x01, R"({"type":"Results","is_final":false,"channel":{"alternatives":[{"transcript":"привет"}]}})");
+                    }
+                    if (!final1_sent && pcm_received.size() >= 6400) {
+                        final1_sent = true;
+                        ws_send_frame(fd, 0x01, R"({"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"первая часть"}]}})");
+                    }
+                } else if (op == 0x01) {
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        seen_text.push_back(payload);
+                    }
+                    if (payload.find("Finalize") != std::string::npos) {
+                        ws_send_frame(fd, 0x01, R"({"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"вторая часть"}]}})");
+                    }
+                    if (payload.find("CloseStream") != std::string::npos) {
+                        ws_send_frame(fd, 0x08, std::string("\x03\xe8", 2));
+                        break;
+                    }
+                }
+            }
+        });
+        AssistantConfig cfg;
+        cfg.stt_url = "ws://127.0.0.1:" + std::to_string(srv.port) + "/v1/listen?model=ru&language=ru&encoding=mulaw";
+        cfg.stt_api_key = "tok123";
+        CustomWsStt stt;
+        std::string err;
+        std::vector<std::string> partials;
+        assert(stt.start(cfg, err, [&](const std::string& p) { partials.push_back(p); }));
+        std::vector<int16_t> chunk(2400, 777);
+        stt.push_pcm(chunk.data(), chunk.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        stt.push_pcm(chunk.data(), chunk.size());
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::string final = stt.finish_and_take_final(nullptr);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        assert(ms < 2500);
+        assert(final == "первая часть вторая часть");
+        assert(partials.size() >= 2 && partials[0] == "при" && partials[1] == "привет");
+        srv.th.join();
+        assert(pcm_received.size() == 2 * 2400 * sizeof(int16_t));
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            assert(upgrade_req.find("GET /v1/listen?") == 0);
+            assert(upgrade_req.find("model=ru") != std::string::npos);
+            assert(upgrade_req.find("encoding=linear16") != std::string::npos);
+            assert(upgrade_req.find("encoding=mulaw") == std::string::npos);
+            assert(header_val(upgrade_req, "Authorization") == "Token tok123");
+        }
+    }
+
+    std::cout << "custom_speech_test OK\n";
+    return 0;
+}
