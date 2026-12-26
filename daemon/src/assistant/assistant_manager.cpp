@@ -2204,11 +2204,12 @@ std::vector<int16_t> AssistantManager::capture_voice_for_chat(TriggerSource src,
     return collected;
 }
 
-std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const std::string& text) {
+std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const std::string& text,
+                                              const SessionPairList& prior_pairs) {
     using json::Value;
     const bool hosted = cfg.routing == "cloud";
     HttpClientRequest base_req;
-    if (!local_voice::make_chat_request(cfg, text, base_req))
+    if (!local_voice::make_chat_request(cfg, text, base_req, prior_pairs))
         return hosted ? "Проверьте провайдера, модель и ключ API." : "Укажите адрес ПК с портом и название модели.";
 
     // Enable full OpenAI-compatible function calling for hosted cloud models (e.g. DeepSeek)
@@ -2588,11 +2589,13 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
     bool auto_followup = false;
     const int64_t route_start_ms = steady_now_ms();
     ArtistRequestContext cloud_artist;
+    SessionPairList pc_pairs; // completed PC pairs scoped to this route_turn call only
     for (unsigned turn=0; turn<8 && running_ && !session_abort_; ++turn) {
         route(oauth_route ? "chatgpt_oauth_codex"
                           : (cfg.routing == "pc" || cfg.routing == "cloud" ? cfg.routing : "local"));
         std::string answer;
         bool sleep_after_turn = false;
+        std::string turn_user_text;
         bool force_stock_speech = false;
         if (service) {
             answer=text;
@@ -2720,6 +2723,7 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     emit_event("message","user",text);
                 }
             }
+            turn_user_text = trim_str(text);
             if (answer.empty()) {
                 if (short_voice_stop(text,cfg.kws_keywords) && steady_now_ms() < named_reply_stop_until_ms_.load()) {
                     stop_session("local_stop_reply");
@@ -2789,7 +2793,7 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     }
                 } else if (answer.empty() && (cfg.routing=="pc" || cfg.routing=="cloud")) {
                     route(cfg.routing);
-                    answer=chat_completion(cfg,text);
+                    answer=chat_completion(cfg,text,pc_pairs);
                 } else if (answer.empty()) {
                     answer="Добавьте ключ Gemini API, чтобы ассистент отвечал на любые вопросы.";
                 }
@@ -2841,10 +2845,15 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
             continue;
         }
         if (drain_res != DrainWaitResult::Drained) return true;
-        if (!sleep_after_turn && oauth_route && started_with_voice && cfg.follow_up_sec > 0 && !mic_muted_.load()) {
+        if (cfg.routing == "pc" && !service && !force_stock_speech) {
+            append_completed_pair(pc_pairs, turn_user_text, answer); // completed pairs only, bounded whole-pair eviction
+        }
+        if (!sleep_after_turn && (oauth_route || (cfg.routing == "pc" && !service)) && started_with_voice &&
+            cfg.follow_up_sec > 0 && !mic_muted_.load() && running_.load() && !session_abort_.load() &&
+            state_.load() != AssistantState::Error && !force_stock_speech && turn + 1 < 8) {
             // Interruptible 180 ms monotonic acoustic tail guard before follow-up window.
             if (!wait_drain_guard_ms(180)) {
-                if (state_ == AssistantState::Listening) {
+                if (oauth_route && state_ == AssistantState::Listening) {
                     auto_followup = false;
                     src = TriggerSource::Manual;
                     text.clear();
@@ -2852,9 +2861,34 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                 }
                 return true;
             }
+            // Ticketed wake chime after guard; chime failure or uncertain drain ends session.
+            if (cfg.chime_enabled) {
+                if (!cb_.play_wake_chime_tagged || !cb_.audio_drain_info) return true;
+                const uint64_t chime_ticket = 0x5900000000000000ULL + (tts_ticket_seq_.fetch_add(1));
+                const int64_t chime_start = steady_now_ms();
+                cb_.play_wake_chime_tagged(chime_ticket);
+                bool chime_drained = false;
+                while (running_.load() && !session_abort_.load() && !mic_muted_.load()) {
+                    const auto info = cb_.audio_drain_info ? cb_.audio_drain_info(chime_ticket) : DrainTicketInfo{};
+                    if (info.found && info.state == DrainState::Drained) { chime_drained = true; break; }
+                    if (info.found && (info.state == DrainState::Cancelled || info.state == DrainState::Failed)) break;
+                    const int64_t last_p = (info.found && info.last_progress_ms > 0) ? info.last_progress_ms : chime_start;
+                    if (drain_wait_timed_out(steady_now_ms(), last_p, chime_start, 15000)) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                if (!chime_drained) {
+                    if (cb_.clear_playback) cb_.clear_playback();
+                    return true;
+                }
+            }
             {
+                // Discard stale PCM, follow-up onset buffer and VAD timestamps under capture sync.
                 std::lock_guard<std::mutex> lk(tx_mu_);
                 tx_pcm_.clear();
+                tx_pcm_epoch_.fetch_add(1);
+                followup_onset_.clear();
+                last_speech_ms_.store(0);
+                last_voice_ms_.store(0);
             }
             auto_followup = true;
             src = TriggerSource::Manual;

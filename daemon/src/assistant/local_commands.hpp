@@ -2,6 +2,7 @@
 #include "assistant/quick_commands.hpp"
 #include "config.hpp"
 #include "assistant/cloud_chat.hpp"
+#include "assistant/session_pair_context.hpp"
 #include "net/http_client.hpp"
 #include <algorithm>
 #include <charconv>
@@ -277,7 +278,8 @@ inline bool valid_pc(const std::string& value) {
     return parts[4] > 0 && (parts[0]==10 || (parts[0]==192 && parts[1]==168) ||
         (parts[0]==172 && parts[1]>=16 && parts[1]<=31));
 }
-inline json::Value chat_body(const AssistantConfig& cfg, const std::string& text) {
+inline json::Value chat_body(const AssistantConfig& cfg, const std::string& text,
+                             const SessionPairList& prior_pairs = {}) {
     using json::Value;
     auto body=Value::make_obj();
     const bool hosted = cfg.routing == "cloud";
@@ -301,11 +303,18 @@ inline json::Value chat_body(const AssistantConfig& cfg, const std::string& text
     add("system", hosted
         ? ("Тебя зовут " + cfg.name + ". Ты — голосовой помощник умной колонки OpenStation Max. Отвечай по-русски кратко и по делу. Если переданы инструменты (tools) — обязательно вызывай их для музыки, погоды, таймеров, громкости, поиска, Zigbee и умного дома.")
         : ("Тебя зовут " + cfg.name + ". Ответь по-русски кратко. Ты не управляешь устройствами и не имеешь инструментов."));
+    SessionPairList bounded = prior_pairs;
+    evict_oldest_pairs(bounded, kSessionPairMaxBytes);
+    for (const auto& p : bounded) {
+        add("user", p.user);
+        add("assistant", p.assistant);
+    }
     add("user",text);
     body["messages"]=std::move(messages);
     return body;
 }
-inline bool make_chat_request(const AssistantConfig& cfg, const std::string& text, HttpClientRequest& req) {
+inline bool make_chat_request(const AssistantConfig& cfg, const std::string& text, HttpClientRequest& req,
+                              const SessionPairList& prior_pairs = {}) {
     req = HttpClientRequest{};
     if (cfg.routing == "cloud") {
         const std::string eff_base =
@@ -331,7 +340,7 @@ inline bool make_chat_request(const AssistantConfig& cfg, const std::string& tex
     } else return false;
     req.method = "POST";
     req.headers["Content-Type"] = "application/json";
-    req.body = chat_body(cfg, text).dump(-1);
+    req.body = chat_body(cfg, text, prior_pairs).dump(-1);
     req.timeout_ms = 30000;
     req.max_redirects = 0;
     req.max_body_bytes = 64*1024;

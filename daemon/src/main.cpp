@@ -149,7 +149,6 @@ constexpr const char* kLastBootedFwPath = "/data/local/openstation/.last_booted_
 constexpr const char* kVolumeTargetPath = "/data/local/openstation/volume_target";
 constexpr const char* kAlarmFiredPath = "/data/local/openstation/.alarm_fired";
 constexpr const char* kStockAgentMigratedPath = "/data/local/openstation/.stock_agent_162";
-constexpr const char* kVoiceTimeoutMigratedPath = "/data/local/openstation/.voice_timeout_164";
 constexpr const char* kSmartProxyMigratedPath = "/data/local/openstation/.smart_proxy_1625";
 constexpr const char* kVqeInputMigratedPath = "/data/local/openstation/.vqe_input_1627";
 constexpr const char* kDspRestoredPath = "/data/local/openstation/.dsp_restored_1638";
@@ -769,15 +768,6 @@ int main(int argc, char** argv) {
             LOGI("Main", "Enabled automatic Smart DNS route for the previous default proxy");
         }
         if (saved) write_text_file_atomic(kSmartProxyMigratedPath, "1\n");
-    }
-    if (!file_exists_plain(kVoiceTimeoutMigratedPath)) {
-        bool saved = true;
-        if (cfg.assistant.follow_up_sec == 8) {
-            cfg.assistant.follow_up_sec = 4;
-            saved = cfg.save();
-            LOGI("Main", "Updated the default assistant follow-up timeout to 4 seconds");
-        }
-        if (saved) write_text_file_atomic(kVoiceTimeoutMigratedPath, "1\n");
     }
     if (!file_exists_plain(kStockAgentMigratedPath)) {
         if (!cfg.assistant.agent_mode) {
@@ -4515,6 +4505,9 @@ int main(int argc, char** argv) {
         }
         if (ringing) audio.clear_playback_queue();
         audio.play_wake_chime();
+    };
+    acb.play_wake_chime_tagged = [&](uint64_t ticket_id) {
+        audio.play_wake_chime(ticket_id);
     };
     if (!room_light::mapping().lines.empty()) acb.switch_room_lights = [&](unsigned mask,bool on) {
         int sent=0;

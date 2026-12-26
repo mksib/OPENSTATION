@@ -224,7 +224,7 @@ struct AssistantConfig {
     bool quiet_whisper_reply = false;
     bool speaker_recognition = true;
     int pre_roll_ms = 750;
-    int follow_up_sec = 4;
+    int follow_up_sec = 6;
     int max_session_sec = 120;
     int vad_silence_ms = 900;
     std::vector<std::string> memory_notes;

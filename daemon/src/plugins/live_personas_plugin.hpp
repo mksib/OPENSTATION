@@ -57,7 +57,7 @@ private:
     bool affective_ = true;
     bool session_memory_ = true;
     bool keep_wake_ = true;
-    int follow_up_ = 8;
+    int follow_up_ = 6;
     std::string active_id_ = "alice_live";
     std::string name_override_;
     std::string voice_override_;

@@ -12,6 +12,7 @@
 #include "config.hpp"
 #include "hw/framebuffer_hw.hpp"
 #include "hw/playback_drain.hpp"
+#include "assistant/session_pair_context.hpp"
 #include "plugins/plugin_host_types.hpp"
 #include "utils/json_min.hpp"
 
@@ -61,6 +62,7 @@ struct AssistantCallbacks {
     std::function<bool()> is_alarm_ringing;
     std::function<size_t()> active_timer_count;
     std::function<void()> play_wake_chime;
+    std::function<void(uint64_t ticket_id)> play_wake_chime_tagged;
     std::function<bool(unsigned,bool)> switch_room_lights;
     std::function<void()> play_quick_chime;
     std::function<void()> play_error_chime;
@@ -237,7 +239,8 @@ private:
                                                 const std::function<void(const int16_t*, size_t)>& on_batch = {});
     DrainWaitResult speak_custom_tts_pc(uint64_t sid, unsigned turn, const AssistantConfig& cfg,
                                         const std::string& answer, int64_t route_start_ms);
-    std::string chat_completion(const AssistantConfig&, const std::string&);
+    std::string chat_completion(const AssistantConfig&, const std::string&,
+                                const SessionPairList& prior_pairs = {});
     void abort_active_session_locked();
     void start_voice_stop_worker();
     void handle_voice_stop(bool bare_stop, uint64_t expected_epoch = UINT64_MAX);

@@ -81,7 +81,7 @@ json::Value LivePersonasPlugin::manifest_json() const {
     schema.push(opt("affectiveDialog", "Эмоциональный диалог", "bool", Value::make_bool(true)));
     schema.push(opt("sessionMemory", "Память беседы", "bool", Value::make_bool(true)));
     schema.push(opt("keepWakeWordOnSwitch", "Не менять слово активации", "bool", Value::make_bool(true)));
-    schema.push(opt("followUpSec", "Пауза после ответа, сек", "number", Value::make_int(8)));
+    schema.push(opt("followUpSec", "Пауза после ответа, сек", "number", Value::make_int(6)));
     m["settingsSchema"] = std::move(schema);
 
     auto action = [](const char* id, const char* label) {
@@ -335,7 +335,7 @@ bool LivePersonasPlugin::on_init(const std::map<std::string, json::Value>& setti
         affective_ = setting_bool(settings, "affectiveDialog", true);
         session_memory_ = setting_bool(settings, "sessionMemory", true);
         keep_wake_ = setting_bool(settings, "keepWakeWordOnSwitch", true);
-        follow_up_ = std::clamp(setting_int(settings, "followUpSec", 8), 0, 30);
+        follow_up_ = std::clamp(setting_int(settings, "followUpSec", 6), 0, 30);
         name_override_ = setting_str(settings, "nameOverride", "");
         voice_override_ = setting_str(settings, "voiceOverride", "");
         active_id_ = setting_str(settings, "activePersona", "alice_live");
@@ -626,7 +626,7 @@ json::Value LivePersonasPlugin::on_action(const std::string& action_id, const js
             if (args.get("affectiveDialog")) affective_ = args.get("affectiveDialog")->as_bool(true);
             if (args.get("sessionMemory")) session_memory_ = args.get("sessionMemory")->as_bool(true);
             if (args.get("keepWakeWordOnSwitch")) keep_wake_ = args.get("keepWakeWordOnSwitch")->as_bool(true);
-            if (args.get("followUpSec")) follow_up_ = std::clamp(args.get("followUpSec")->as_int(8), 0, 30);
+            if (args.get("followUpSec")) follow_up_ = std::clamp(args.get("followUpSec")->as_int(6), 0, 30);
             settings["humanSpeech"] = Value::make_bool(human_speech_);
             settings["affectiveDialog"] = Value::make_bool(affective_);
             settings["sessionMemory"] = Value::make_bool(session_memory_);

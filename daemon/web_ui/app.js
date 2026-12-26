@@ -1490,6 +1490,7 @@
         if ($("astGeminiProactive")) ast.geminiProactiveAudio = $("astGeminiProactive").checked;
         ast.googleSearch = ast.geminiUrlContext = ast.geminiCodeExecution = false;
       }
+      if ($("astFollowUp")) ast.followUpSec = Number.isFinite(parseInt($("astFollowUp").value, 10)) ? parseInt($("astFollowUp").value, 10) : 6;
       if ($("astMaxSess")) ast.maxSessionSec = parseInt($("astMaxSess").value, 10) || 120;
       if ($("astEchoGuard")) ast.echoGuard = $("astEchoGuard").checked;
       if ($("astVoiceBargeIn")) ast.voiceBargeInMode = $("astVoiceBargeIn").value;
@@ -3198,7 +3199,7 @@
           ? `Используется только основной ключ. Резервные ключи сохранены (${fbCount}) и отключены.`
           : "Для Gemini используется только основной ключ.";
         if ($("astFollowUp") && document.activeElement !== $("astFollowUp") && !dirtySections.has("followUp")) {
-          displayFollowUp(cfgAst.followUpSec ?? 4);
+          displayFollowUp(cfgAst.followUpSec ?? 6);
         }
         if ($("astSttBackend")) $("astSttBackend").value = cfgAst.sttBackend === "custom" ? "custom" : "stock";
         if ($("astTtsBackend")) $("astTtsBackend").value = cfgAst.ttsBackend === "custom" ? "custom" : "stock";
@@ -3888,7 +3889,7 @@
   function setFollowUp(value) {
     const seconds = Number(value);
     if (!state?.config?.assistant || value === "" || !Number.isInteger(seconds) || seconds < 0 || seconds > 30) {
-      displayFollowUp(effectiveAssistantConfig(state).followUpSec ?? 4);
+      displayFollowUp(effectiveAssistantConfig(state).followUpSec ?? 6);
       showFollowUpStatus(!state?.config?.assistant ? "Дождитесь подключения к станции." : "Введите целое число от 0 до 30.", true);
       return;
     }

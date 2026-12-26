@@ -420,6 +420,8 @@ if(OPENSTATION_BUILD_TESTS)
     openstation_add_test(local_commands_test tests/local_commands_test.cpp src/config.cpp)
     openstation_add_test(speech_adapters_test tests/speech_adapters_test.cpp src/config.cpp)
     target_link_libraries(speech_adapters_test PRIVATE Threads::Threads)
+    openstation_add_test(session_pair_context_test tests/session_pair_context_test.cpp src/config.cpp)
+    target_link_libraries(session_pair_context_test PRIVATE Threads::Threads)
     openstation_add_test(custom_speech_test tests/custom_speech_test.cpp
         src/assistant/custom_speech.cpp
         src/config.cpp
