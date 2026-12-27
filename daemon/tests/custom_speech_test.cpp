@@ -804,6 +804,188 @@ int main() {
             assert(!ok && pcm.empty() && ms < 3000 && err.find(want[mode]) != std::string::npos && err.find(key) == std::string::npos);
             srv.th.join();
         }
+
+        const std::string preview = "Привет, голосовая модель готова к работе";
+        auto wire = [](uint8_t op, bool fin, const std::string& p) {
+            std::string f(1, static_cast<char>((fin ? 0x80 : 0) | op));
+            if (p.size() < 126) f.push_back(static_cast<char>(p.size()));
+            else { f.push_back(static_cast<char>(126)); openstation::speech::mp_detail::put_u16be(f, static_cast<uint16_t>(p.size())); }
+            return f + p;
+        };
+        auto push_bytes = [](int fd, const std::string& s, size_t a, size_t b) {
+            while (a < b) { ssize_t n = ::send(fd, s.data() + a, b - a, MSG_NOSIGNAL); if (n <= 0) return false; a += n; }
+            return true;
+        };
+        auto handshake = [&](int fd) {
+            const auto r = read_headers(fd); ws_upgrade(fd, r);
+            uint8_t op; std::string p;
+            return ws_read_client_frame(fd, op, p) && p == start("voice") &&
+                   ws_read_client_frame(fd, op, p) && p == event("text", preview) &&
+                   ws_read_client_frame(fd, op, p) && p == event("stop");
+        };
+        auto num = [](const std::string& e, const std::string& k) {
+            const auto p = e.find(" " + k + "=");
+            return p == std::string::npos ? -1LL : std::stoll(e.substr(p + k.size() + 2));
+        };
+        auto expect_timeout = [&](const std::string& e, const std::string& prefix, long long wall_ms) {
+            assert(e.rfind(prefix, 0) == 0 && wall_ms >= 0 && wall_ms < 2000);
+            for (const char* f : {" rx_bytes=", " pending=", " frame=", " frag_bytes=", " audio_events=", " mp3_bytes=", " pcm_samples=", " elapsed_ms=", " idle_ms="})
+                assert(e.find(f) != std::string::npos);
+            const auto fp = e.find(" frame="), sp = e.find(' ', fp + 7);
+            assert(fp != std::string::npos && (e.find(" frame=unknown", fp) == fp || (e.find('/', fp) > fp && e.find('/', fp) < sp)));
+            assert(pcm.empty() && e.find(key) == std::string::npos && e.find("голосовая") == std::string::npos);
+        };
+
+        // Exact TTS Preview phrase: >22 KiB binary message in 3 WS fragments across multiple TCP writes.
+        // Total stream span ~800 ms exceeds idle=500 ms, while each ~100 ms write gap is < idle (progress renews).
+        {
+            std::string big_mp3; for (int i = 0; i < 12; ++i) big_mp3 += mp3;
+            const std::string big_msg = audio(big_mp3);
+            assert(big_msg.size() > 22 * 1024 && mp3.compare(0, 3, "ID3") != 0);
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                const size_t cuts[] = {0, 7000, 15000, big_msg.size()};
+                for (int f = 0; f < 3; ++f) {
+                    const std::string w = wire(f == 0 ? 0x02 : 0x00, f == 2, big_msg.substr(cuts[f], cuts[f + 1] - cuts[f]));
+                    for (int k = 0; k < 3; ++k) {
+                        if (k || f) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        if (!push_bytes(fd, w, w.size() * k / 3, w.size() * (k + 1) / 3)) return;
+                    }
+                }
+                ws_send_frame(fd, 0x02, "\x82\xa5" "event\xa6" "finish\xa6" "reason\xa4" "stop");
+                uint8_t op; std::string p;
+                assert(ws_read_client_frame(fd, op, p) && op == 0x08); // finish handled before peer close
+            });
+            pcm.assign(7, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 5000, 60 * 24000, 500);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            assert(ok && err.empty() && pcm.size() > 50000 && ms >= 750 && ms < 4000);
+        }
+        // Stalled tail of an open WS binary frame -> partial binary idle timeout, no partial PCM leaked.
+        {
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                std::string tail = audio(mp3.substr(0, 500)); tail.resize(9000, '\0');
+                const std::string w = wire(0x02, true, tail);
+                if (push_bytes(fd, w, 0, 2504)) { uint8_t op; std::string p; while (ws_read_client_frame(fd, op, p)) {} }
+            });
+            pcm.assign(3, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            assert(!fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 4000, 1440000, 300));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            expect_timeout(err, "fish ws idle timeout partial binary", ms);
+            assert(num(err, "pending") > 0 && err.find("/9000") != std::string::npos);
+            assert(num(err, "idle_ms") >= 295 && num(err, "elapsed_ms") < 4000);
+        }
+        // Pings, empty audio and metadata events do not count as audio progress.
+        {
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                for (int i = 0; i < 14; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    ws_send_frame(fd, 0x09, "ping");
+                    ws_send_frame(fd, 0x02, audio(""));
+                    ws_send_frame(fd, 0x02, event("start"));
+                }
+            });
+            pcm.assign(3, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            assert(!fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 4000, 1440000, 300));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            expect_timeout(err, "fish ws idle timeout no audio", ms);
+            assert(num(err, "audio_events") == 0 && num(err, "mp3_bytes") == 0 && num(err, "pcm_samples") == 0);
+        }
+        // Valid decoded audio without finish times out idle and discards unsealed PCM.
+        {
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                ws_send_frame(fd, 0x02, audio(mp3));
+                uint8_t op; std::string p; while (ws_read_client_frame(fd, op, p)) {}
+            });
+            pcm.assign(3, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            assert(!fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 4000, 1440000, 300));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            expect_timeout(err, "fish ws idle timeout audio received", ms);
+            assert(num(err, "audio_events") == 1 && num(err, "mp3_bytes") == static_cast<long long>(mp3.size()) && num(err, "pcm_samples") > 0);
+        }
+        // Continuous trickle renews idle but must still stop at the total budget with bounded runtime.
+        {
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                std::string body = audio(mp3); body.resize(60000, 'x');
+                const std::string w = wire(0x02, true, body);
+                size_t off = 0;
+                for (int i = 0; i < 30 && off < w.size(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    const size_t next = std::min(w.size(), off + 1000);
+                    if (!push_bytes(fd, w, off, next)) break;
+                    off = next;
+                }
+            });
+            pcm.assign(3, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            assert(!fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 600, 1440000, 300));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            expect_timeout(err, "fish ws total timeout partial binary", ms);
+            assert(num(err, "elapsed_ms") >= 600 && num(err, "idle_ms") < 300 && num(err, "rx_bytes") > 10000);
+        }
+        // Finish sent after the total budget is never accepted.
+        {
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(420));
+                ws_send_frame(fd, 0x02, "\x82\xa5" "event\xa6" "finish\xa6" "reason\xa4" "stop");
+            });
+            pcm.assign(3, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            assert(!fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 300, 1440000, 1500));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            expect_timeout(err, "fish ws total timeout", ms);
+            assert(num(err, "elapsed_ms") >= 300 && num(err, "elapsed_ms") < 600);
+        }
+        // Metadata frame coalesced with trailing partial binary credits the partial body, not the metadata.
+        {
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(160));
+                const std::string w = wire(0x02, true, event("start")) +
+                                      wire(0x02, true, std::string(4000, 'a')).substr(0, 604);
+                if (push_bytes(fd, w, 0, w.size())) { uint8_t op; std::string p; while (ws_read_client_frame(fd, op, p)) {} }
+            });
+            pcm.assign(3, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            assert(!fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 2000, 1440000, 350));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            expect_timeout(err, "fish ws idle timeout partial binary", ms);
+            assert(err.find(" frame=600/4000 ") != std::string::npos && num(err, "audio_events") == 0);
+            assert(num(err, "elapsed_ms") >= 440 && num(err, "elapsed_ms") < 700 && num(err, "idle_ms") >= 340);
+        }
+        // Known binary header with zero body bytes labels partial binary and header bytes do not renew idle.
+        {
+            TcpOnce srv([&](int fd) {
+                if (!handshake(fd)) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(160));
+                const std::string w = wire(0x02, true, std::string(1000, 'h'));
+                if (push_bytes(fd, w, 0, w.size() - 1000)) { uint8_t op; std::string p; while (ws_read_client_frame(fd, op, p)) {} }
+            });
+            pcm.assign(3, 1); err.clear();
+            const auto t0 = std::chrono::steady_clock::now();
+            assert(!fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), preview, nullptr, pcm, err, 2000, 1440000, 350));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            srv.th.join();
+            expect_timeout(err, "fish ws idle timeout partial binary", ms);
+            assert(err.find(" frame=0/1000 ") != std::string::npos && num(err, "pending") == 4);
+            assert(num(err, "elapsed_ms") >= 330 && num(err, "elapsed_ms") < 440 && num(err, "idle_ms") >= 340);
+        }
     }
 
     std::cout << "custom_speech_test OK\n";

@@ -87,7 +87,7 @@ private:
 class FishLiveTts {
 public:
     FishLiveTts(const AssistantConfig& cfg, FishMp3Stream::Sink sink, std::function<bool()> interrupted,
-                std::function<void()> on_failure = {}, int total_ms = 120000);
+                std::function<void()> on_failure = {}, int total_ms = 120000, int idle_ms = 30000);
     ~FishLiveTts();
     static bool supported(const AssistantConfig& cfg);
     void offer(const std::string& answer_so_far);
@@ -102,6 +102,7 @@ private:
     std::mutex mu_;
     std::string text_, err_;
     int total_ms_ = 120000;
+    int idle_ms_ = 30000;
     bool done_ = false, ok_ = false;
     std::atomic<bool> cancelled_{false};
     TlsWsClient ws_;
@@ -114,7 +115,7 @@ private:
 bool fetch_fish_tts_ws_buffer(const AssistantConfig& cfg, const std::string& segment,
                               std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
                               std::string& err, int timeout_ms = 60000,
-                              size_t max_samples = 60 * 24000);
+                              size_t max_samples = 60 * 24000, int idle_ms = 30000);
 
 bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,
                            bool use_msgpack, const std::string& format,

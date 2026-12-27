@@ -413,9 +413,9 @@ bool FishMp3Stream::finish() {
 }
 
 FishLiveTts::FishLiveTts(const AssistantConfig& cfg, FishMp3Stream::Sink sink, std::function<bool()> interrupted,
-                         std::function<void()> on_failure, int total_ms)
+                         std::function<void()> on_failure, int total_ms, int idle_ms)
     : cfg_(cfg), sink_(std::move(sink)), interrupted_(std::move(interrupted)), on_failure_(std::move(on_failure)),
-      total_ms_(total_ms) {}
+      total_ms_(total_ms), idle_ms_(idle_ms) {}
 FishLiveTts::~FishLiveTts() { cancel(); }
 
 bool FishLiveTts::supported(const AssistantConfig& cfg) {
@@ -492,11 +492,17 @@ std::string FishLiveTts::run() {
         return up.status > 0 ? "upgrade http=" + std::to_string(up.status) : "upgrade connect failed";
     }
     if (interrupted() || !ws_.send_binary(start(cfg_.tts_voice))) return "start";
-    FishMp3Stream decoder([&](const auto& pcm, bool end) { return !interrupted() && sink_(pcm, end); });
+    size_t audio_events = 0, mp3_bytes = 0, pcm_samples = 0;
+    FishMp3Stream decoder([&](const auto& pcm, bool end) {
+        pcm_samples += pcm.size();
+        return !interrupted() && sink_(pcm, end);
+    });
     size_t sent = 0;
     bool stopped = false;
+    const int64_t idle_budget = std::max(1, idle_ms_);
     int64_t last_progress = now_ms();
-    while (!interrupted() && now_ms() - last_progress < 30000 && now_ms() - started < budget_ms) {
+    uint64_t last_bin_bytes = ws_.recv_progress().partial_binary_bytes;
+    while (!interrupted() && now_ms() - last_progress < idle_budget && now_ms() - started < budget_ms) {
         if (!stopped) {
             std::string chunk;
             bool done, sentence;
@@ -523,15 +529,35 @@ std::string FishLiveTts::run() {
             }
         }
         WsFrame frame;
-        const auto status = ws_.recv_frame(frame, 40, err);
-        if (status == WsRecvStatus::Timeout) continue;
+        const int64_t tick = now_ms();
+        const int64_t wait_ms = std::min({int64_t{40}, idle_budget - (tick - last_progress),
+                                          budget_ms - (tick - started)});
+        if (wait_ms <= 0) break;
+        const auto status = ws_.recv_frame(frame, static_cast<int>(wait_ms), err);
+        if (status == WsRecvStatus::Timeout) {
+            const auto rprog = ws_.recv_progress();
+            // Provisional credit: partial binary frame bytes grow before the message type is decoded
+            // (could still decode to non-audio). Renews idle only; never extends the total budget_ms cap.
+            if (rprog.partial_binary_bytes > last_bin_bytes) last_progress = now_ms();
+            last_bin_bytes = rprog.partial_binary_bytes;
+            continue;
+        }
         if (status != WsRecvStatus::Frame) return "closed before finish";
+        if (now_ms() - started >= budget_ms) break;
+        // Snapshot trailing partial binary already buffered after this frame (never complete queued frames).
+        const auto snap = ws_.recv_progress();
+        last_bin_bytes = snap.partial_binary_bytes;
+        if (last_bin_bytes > 0) last_progress = now_ms();
         if (frame.opcode != 0x02) return "non-binary message";
         std::string_view audio;
         switch (parse(frame.payload, audio)) {
             case Kind::Audio:
                 if (!decoder.push(audio)) return interrupted() ? "cancelled" : "invalid MP3 or playback stopped";
-                if (!audio.empty()) last_progress = now_ms();
+                if (!audio.empty()) {
+                    last_progress = now_ms();
+                    ++audio_events;
+                    mp3_bytes += audio.size();
+                }
                 break;
             case Kind::Finished:
                 if (!stopped || !decoder.finish()) return "incomplete audio";
@@ -542,12 +568,33 @@ std::string FishLiveTts::run() {
             case Kind::Ignore: break;
         }
     }
-    return interrupted() ? "cancelled" : (now_ms() - started >= budget_ms ? "total timeout" : "idle timeout");
+    if (interrupted()) return "cancelled";
+    const auto rprog = ws_.recv_progress();
+    const int64_t end_ms = now_ms();
+    const bool head_partial_bin = rprog.header_known && rprog.frame_body_bytes < rprog.frame_payload &&
+        ((rprog.frame_opcode == 0x02 && !rprog.in_fragment) ||
+         (rprog.frame_opcode == 0x00 && rprog.in_fragment && rprog.frag_opcode == 0x02));
+    const bool partial = rprog.partial_binary_bytes > 0 || (rprog.in_fragment && rprog.frag_opcode == 0x02) ||
+        head_partial_bin;
+    const std::string state = partial ? "partial binary" :
+        (audio_events == 0 ? "no audio" : "audio received awaiting more/finish");
+    return std::string(end_ms - started >= budget_ms ? "total timeout " : "idle timeout ") + state +
+        " rx_bytes=" + std::to_string(rprog.rx_plaintext_bytes) +
+        " pending=" + std::to_string(rprog.pending_bytes) +
+        " frame=" + (rprog.header_known
+            ? std::to_string(rprog.frame_body_bytes) + "/" + std::to_string(rprog.frame_payload)
+            : std::string("unknown")) +
+        " frag_bytes=" + std::to_string(rprog.frag_bytes) +
+        " audio_events=" + std::to_string(audio_events) +
+        " mp3_bytes=" + std::to_string(mp3_bytes) +
+        " pcm_samples=" + std::to_string(pcm_samples) +
+        " elapsed_ms=" + std::to_string(end_ms - started) +
+        " idle_ms=" + std::to_string(end_ms - last_progress);
 }
 
 bool fetch_fish_tts_ws_buffer(const AssistantConfig& cfg, const std::string& segment,
                               std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
-                              std::string& err, int timeout_ms, size_t max_samples) {
+                              std::string& err, int timeout_ms, size_t max_samples, int idle_ms) {
     pcm_out.clear();
     err.clear();
     speech::HttpBaseUrl u;
@@ -569,7 +616,7 @@ bool fetch_fish_tts_ws_buffer(const AssistantConfig& cfg, const std::string& seg
         collected.insert(collected.end(), p.begin(), p.end());
         if (end) sealed = true;
         return true;
-    }, [&] { return abort_req && abort_req->load(); }, {}, timeout_ms);
+    }, [&] { return abort_req && abort_req->load(); }, {}, timeout_ms, idle_ms);
     fish.offer(text);
     std::string detail;
     const bool ok = fish.finish(text, &detail);

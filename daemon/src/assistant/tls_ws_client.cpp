@@ -489,6 +489,7 @@ void TlsWsClient::cleanup_tls() {
         drbg_inited_ = false;
     }
     rx_buf_.clear();
+    rx_plaintext_bytes_ = 0;
     frag_acc_.clear();
     frag_opcode_ = 0;
     in_fragment_ = false;
@@ -739,6 +740,7 @@ bool TlsWsClient::connect(const std::string& host,
     if (hdr_end + 4 < hdrs.size()) {
         const uint8_t* rest = reinterpret_cast<const uint8_t*>(hdrs.data() + hdr_end + 4);
         rx_buf_.assign(rest, rest + (hdrs.size() - hdr_end - 4));
+        rx_plaintext_bytes_ = rx_buf_.size();
     }
 
     size_t first_nl = header_block.find("\r\n");
@@ -1034,40 +1036,60 @@ void TlsWsClient::send_close(uint16_t code) {
     send_ws_frame(0x08, buf, 2);
 }
 
+namespace {
+struct WsHeaderView {
+    uint8_t opcode = 0;
+    bool fin = false;
+    bool masked = false;
+    uint64_t payload = 0;
+    size_t mask_offset = 0;    // offset of 4-byte mask key (when masked)
+    size_t header_bytes = 0;   // full header size including mask key
+    bool header_ready = false; // all header bytes (incl. mask key) buffered
+};
+
+// Parses WS header length fields from a buffered prefix; false if ext-length bytes are missing.
+bool peek_ws_header(const uint8_t* data, size_t size, WsHeaderView& h) {
+    if (size < 2) return false;
+    h.fin = (data[0] & 0x80) != 0;
+    h.opcode = data[0] & 0x0F;
+    h.masked = (data[1] & 0x80) != 0;
+    uint64_t plen = data[1] & 0x7F;
+    size_t hdr = 2;
+    if (plen == 126) {
+        if (size < 4) return false;
+        plen = (static_cast<uint64_t>(data[2]) << 8) | data[3];
+        hdr = 4;
+    } else if (plen == 127) {
+        if (size < 10) return false;
+        plen = 0;
+        for (int i = 0; i < 8; ++i) plen = (plen << 8) | data[2 + i];
+        hdr = 10;
+    }
+    h.mask_offset = hdr;
+    if (h.masked) hdr += 4;
+    h.payload = plen;
+    h.header_bytes = hdr;
+    h.header_ready = size >= hdr;
+    return true;
+}
+} // namespace
+
 bool TlsWsClient::try_pop_ws_frame(bool& complete_msg, WsFrame& out, bool& protocol_err) {
     complete_msg = false;
     protocol_err = false;
-    if (rx_buf_.size() < 2) return false;
-
-    uint8_t b0 = rx_buf_[0];
-    uint8_t b1 = rx_buf_[1];
-    bool fin = (b0 & 0x80) != 0;
-    uint8_t opcode = b0 & 0x0F;
-    bool masked = (b1 & 0x80) != 0;
-    uint64_t plen = b1 & 0x7F;
-    size_t hdr_len = 2;
-
-    if (plen == 126) {
-        if (rx_buf_.size() < 4) return false;
-        plen = (static_cast<uint64_t>(rx_buf_[2]) << 8) | rx_buf_[3];
-        hdr_len = 4;
-    } else if (plen == 127) {
-        if (rx_buf_.size() < 10) return false;
-        plen = 0;
-        for (int i = 0; i < 8; ++i) {
-            plen = (plen << 8) | rx_buf_[2 + i];
-        }
-        hdr_len = 10;
-    }
-
-    if (plen > kMaxWsPayloadBytes) {
+    WsHeaderView h;
+    if (!peek_ws_header(rx_buf_.data(), rx_buf_.size(), h)) return false;
+    if (h.payload > kMaxWsPayloadBytes) {
         protocol_err = true;
         return false;
     }
-
-    size_t mask_off = hdr_len;
-    if (masked) hdr_len += 4;
-    if (rx_buf_.size() < hdr_len + static_cast<size_t>(plen)) return false;
+    if (!h.header_ready || rx_buf_.size() - h.header_bytes < h.payload) return false;
+    const size_t hdr_len = h.header_bytes;
+    const size_t mask_off = h.mask_offset;
+    const uint64_t plen = h.payload;
+    const uint8_t opcode = h.opcode;
+    const bool fin = h.fin;
+    const bool masked = h.masked;
 
     std::string body(static_cast<size_t>(plen), '\0');
     if (plen > 0) {
@@ -1144,6 +1166,36 @@ bool TlsWsClient::try_pop_ws_frame(bool& complete_msg, WsFrame& out, bool& proto
     return true;
 }
 
+WsRecvProgress TlsWsClient::recv_progress() {
+    // Lock order state_mu_ -> recv_mu_ matches close(); state_mu_ also serializes connect() rx_buf_ writes.
+    std::lock_guard<std::mutex> slk(state_mu_);
+    std::lock_guard<std::mutex> rlk(recv_mu_);
+    WsRecvProgress p;
+    p.rx_plaintext_bytes = rx_plaintext_bytes_;
+    p.pending_bytes = rx_buf_.size();
+    p.in_fragment = in_fragment_;
+    p.frag_opcode = frag_opcode_;
+    p.frag_bytes = frag_acc_.size();
+    if (in_fragment_ && frag_opcode_ == 0x02) p.partial_binary_bytes = p.frag_bytes;
+    WsHeaderView h;
+    if (peek_ws_header(rx_buf_.data(), rx_buf_.size(), h)) {
+        if (h.header_ready) {
+            p.header_known = true;
+            p.frame_opcode = h.opcode;
+            p.frame_payload = h.payload;
+            p.frame_header_bytes = h.header_bytes;
+            p.frame_body_bytes = std::min<uint64_t>(h.payload, p.pending_bytes - h.header_bytes);
+        }
+        const bool binary_frame = (h.opcode == 0x02 && !in_fragment_) ||
+                                  (h.opcode == 0x00 && in_fragment_ && frag_opcode_ == 0x02);
+        // Only incomplete head binary frame bodies count; complete queued frames and metadata do not.
+        if (binary_frame && h.header_ready && p.frame_body_bytes < h.payload) {
+            p.partial_binary_bytes += p.frame_body_bytes;
+        }
+    }
+    return p;
+}
+
 WsRecvStatus TlsWsClient::recv_frame(WsFrame& out, int timeout_ms, std::string& err_out) {
     std::lock_guard<std::mutex> rlk(recv_mu_);
     if (!connected_.load() || (use_tls_ && !tls_inited_)) {
@@ -1197,6 +1249,7 @@ WsRecvStatus TlsWsClient::recv_frame(WsFrame& out, int timeout_ms, std::string& 
         int n = tls_read_some(buf, sizeof(buf), rem, rerr);
         if (n > 0) {
             rx_buf_.insert(rx_buf_.end(), buf, buf + n);
+            rx_plaintext_bytes_ += static_cast<uint64_t>(n);
             continue;
         }
         if (n == 0) {
