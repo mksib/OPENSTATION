@@ -56,6 +56,7 @@ TESTS=(
   "timer_manager_test|daemon/tests/timer_manager_test.cpp daemon/src/assistant/timer_manager.cpp"
   "assistant_personality_config_test|daemon/tests/assistant_personality_config_test.cpp daemon/src/config.cpp"
   "ws_extra_headers_test|daemon/tests/ws_extra_headers_test.cpp"
+  "ota_semver_test|daemon/tests/ota_semver_test.cpp"
   "resampler_16_24_test|daemon/tests/resampler_16_24_test.cpp"
   "assistant_voices_test|daemon/tests/assistant_voices_test.cpp"
   "live_event_gemini_parser_test|daemon/tests/live_event_gemini_parser_test.cpp daemon/src/assistant/gemini_live_parser.cpp daemon/src/assistant/assistant_catalog.cpp"

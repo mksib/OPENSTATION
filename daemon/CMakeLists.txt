@@ -342,6 +342,7 @@ if(OPENSTATION_BUILD_TESTS)
         max_loopback_test
         pcm1_fallback_test
         ota_health_test
+        ota_semver_test
         download_progress_test
         hdmi_modes_test
         gemini_free_tier_test
