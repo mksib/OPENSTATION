@@ -2,8 +2,30 @@
 #include "net/http_client.hpp"
 #include "utils/logger.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <vector>
+
+// Private symbol-renamed minimp3 instance for Fish MP3 decode: avoids duplicate link symbols
+// with MINIMP3_IMPLEMENTATION in src/net/local_radio_player.cpp.
+#define MINIMP3_IMPLEMENTATION
+#define mp3dec_t fish_mp3dec_t
+#define mp3dec_frame_info_t fish_mp3dec_frame_info_t
+#define mp3d_sample_t fish_mp3d_sample_t
+#define mp3dec_init fish_mp3dec_init
+#define mp3dec_decode_frame fish_mp3dec_decode_frame
+#define MINIMP3_MAX_SAMPLES_PER_FRAME FISH_MINIMP3_MAX_SAMPLES_PER_FRAME
+namespace fish_mp3_priv {
+#include "minimp3/minimp3.h"
+}
+#undef MINIMP3_IMPLEMENTATION
+#undef mp3dec_t
+#undef mp3dec_frame_info_t
+#undef mp3d_sample_t
+#undef mp3dec_init
+#undef mp3dec_decode_frame
+#undef MINIMP3_MAX_SAMPLES_PER_FRAME
 
 namespace openstation {
 namespace {
@@ -254,6 +276,56 @@ bool extract_wav_pcm16(const std::string& wav, std::vector<int16_t>& pcm_out, in
     return !pcm_out.empty();
 }
 
+bool decode_mp3_bytes_to_pcm24k(const std::string& mp3, std::vector<int16_t>& pcm_out, int& source_sr_out) {
+    pcm_out.clear();
+    source_sr_out = 0;
+    if (mp3.size() < 32) return false;
+    fish_mp3_priv::fish_mp3dec_t dec;
+    fish_mp3_priv::fish_mp3dec_init(&dec);
+    std::vector<int16_t> mono;
+    mono.reserve(mp3.size() * 2);
+    size_t pos = 0;
+    int hz = 0;
+    const auto* data = reinterpret_cast<const uint8_t*>(mp3.data());
+    while (pos + 4 <= mp3.size()) {
+        fish_mp3_priv::fish_mp3dec_frame_info_t info{};
+        int16_t frame_pcm[1152 * 2];
+        const int n = fish_mp3_priv::fish_mp3dec_decode_frame(
+            &dec, data + pos, static_cast<int>(mp3.size() - pos), frame_pcm, &info);
+        if (info.frame_bytes <= 0) break;
+        pos += static_cast<size_t>(info.frame_bytes);
+        if (n > 0 && info.channels > 0 && info.hz > 0) {
+            hz = info.hz;
+            const int ch = info.channels;
+            const int total_int = n * ch; // mp3dec_decode_frame returns samples per channel
+            for (int i = 0; i + ch <= total_int; i += ch) {
+                int32_t acc = 0;
+                for (int c = 0; c < ch; ++c) acc += frame_pcm[i + c];
+                mono.push_back(static_cast<int16_t>(acc / ch));
+            }
+        }
+    }
+    if (hz <= 0 || mono.size() < 64) return false;
+    source_sr_out = hz;
+    if (hz == 24000) {
+        pcm_out = std::move(mono);
+        return true;
+    }
+    const size_t out_n = static_cast<size_t>((static_cast<uint64_t>(mono.size()) * 24000ULL) / static_cast<uint64_t>(hz));
+    if (out_n == 0) return false;
+    pcm_out.resize(out_n);
+    const uint64_t step = (static_cast<uint64_t>(hz) << 12) / 24000ULL;
+    uint64_t p = 0;
+    for (size_t j = 0; j < out_n; ++j, p += step) {
+        const size_t i0 = static_cast<size_t>(p >> 12);
+        const int frac = static_cast<int>(p & 4095u);
+        const int32_t a = mono[std::min(i0, mono.size() - 1)];
+        const int32_t b = mono[std::min(i0 + 1, mono.size() - 1)];
+        pcm_out[j] = static_cast<int16_t>((a * (4096 - frac) + b * frac) >> 12);
+    }
+    return true;
+}
+
 bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,
                            bool use_msgpack, const std::string& format,
                            std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
@@ -275,7 +347,8 @@ bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segmen
         ctype = "application/msgpack";
     } else {
         json::Value jb = speech::make_tts_request_body(segment, cfg.tts_model, cfg.tts_voice, true, 24000);
-        if (format == "wav") { jb.obj_val.erase("sample_rate"); jb["format"] = json::Value::make_str("wav"); }
+        jb["format"] = json::Value::make_str(format);
+        if (format != "pcm") jb.obj_val.erase("sample_rate");
         body = jb.dump(-1);
         ctype = "application/json";
     }
@@ -306,7 +379,13 @@ bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segmen
     }
     bool parsed_ok = false;
     if (resp.status_code == 200 && resp.ok && !resp.truncated) {
-        if (format == "wav" || resp.body.rfind("RIFF", 0) == 0) {
+        if (format == "mp3") {
+            std::string ct_low = ct;
+            for (char& ch : ct_low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (ct_low.find("mpeg") != std::string::npos || ct_low.find("mp3") != std::string::npos ||
+                ct_low.find("octet-stream") != std::string::npos)
+                parsed_ok = decode_mp3_bytes_to_pcm24k(resp.body, pcm_out, sample_rate_out);
+        } else if (format == "wav" || resp.body.rfind("RIFF", 0) == 0) {
             parsed_ok = extract_wav_pcm16(resp.body, pcm_out, sample_rate_out);
         } else if (speech::tts_pcm_headers_ok(resp.status_code, ct, ce) &&
                    !resp.body.empty() && (resp.body.size() % 2) == 0) {
@@ -342,20 +421,17 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
         err = "invalid tts api key";
         return false;
     }
-    // Fish: use buffered complete-framing HTTP fetch (same transport class as 18 MB OTA downloads).
+    // Fish: follow official SDK default & Home Assistant integration — format="mp3" collected as full body
+    // (tts.convert pattern), then decode MP3 locally to 24 kHz mono PCM. One request per segment.
     if (u.fish_tts) {
         std::vector<int16_t> pcm;
         int sr = 0;
-        std::string d1, d2;
-        bool ok = fetch_fish_tts_buffer(cfg, segment, true, "pcm", abort_req, pcm, sr, d1,
-                                        speech::kFishTtsIdleTimeoutMs, timeout_ms);
-        if (!ok || sr != 24000 || pcm.empty()) {
-            pcm.clear();
-            const bool ok2 = fetch_fish_tts_buffer(cfg, segment, false, "pcm", abort_req, pcm, sr, d2, 20000, 30000);
-            if (!ok2 || sr != 24000 || pcm.empty()) {
-                err = "tts fish buffered failed [mpk: " + d1 + " | json: " + d2 + "]";
-                return false;
-            }
+        std::string d1;
+        const bool ok = fetch_fish_tts_buffer(cfg, segment, false, "mp3", abort_req, pcm, sr, d1,
+                                              30000, timeout_ms);
+        if (!ok || pcm.empty()) {
+            err = "tts fish mp3 failed [ct_sr_diag: " + d1 + "]";
+            return false;
         }
         size_t off = 0;
         while (off < pcm.size()) {

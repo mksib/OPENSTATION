@@ -1,4 +1,5 @@
 #include "assistant/custom_speech.hpp"
+#include "fish_mp3_fixture.hpp"
 #include "net/http_client.hpp"
 #include "utils/base64.hpp"
 #include "mbedtls/sha1.h"
@@ -397,12 +398,14 @@ int main() {
             size_t want_body = 0;
             if (cl_pos != std::string::npos) want_body = std::stoul(hdr.substr(cl_pos + 15));
             std::string all = hdr;
-            size_t body_start = hdr.size();
-            while (all.size() < body_start + want_body) {
+            const auto he = all.find("\r\n\r\n");
+            size_t have_body = (he == std::string::npos) ? 0 : (all.size() - (he + 4));
+            while (have_body < want_body) {
                 char b[1024];
                 ssize_t n = ::recv(fd, b, sizeof(b), 0);
                 if (n <= 0) break;
                 all.append(b, static_cast<size_t>(n));
+                have_body += static_cast<size_t>(n);
             }
             seen_req = all;
             send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: " +
@@ -415,9 +418,9 @@ int main() {
         cfg.tts_voice = "933563129e564b19a115bedd57b7406a";
         std::vector<int16_t> got;
         std::string err;
-        assert(stream_tts_pcm(cfg, "Привет", nullptr,
-            [&](const std::vector<int16_t>& p, bool) { got.insert(got.end(), p.begin(), p.end()); return true; }, err));
-        assert(got == src);
+        int got_sr = 0;
+        assert(fetch_fish_tts_buffer(cfg, "Привет", true, "pcm", nullptr, got, got_sr, err, 5000, 8000));
+        assert(got == src && got_sr == 24000);
         assert(seen_req.rfind("POST /v1/tts HTTP/1.1", 0) == 0);
         assert(seen_req.find("model: s3-pro\r\n") != std::string::npos);
         assert(seen_req.find("Authorization: Bearer fish_key_1\r\n") != std::string::npos);
@@ -441,12 +444,14 @@ int main() {
             size_t want_body = 0;
             if (cl_pos != std::string::npos) want_body = std::stoul(hdr.substr(cl_pos + 15));
             std::string all = hdr;
-            size_t body_start = hdr.size();
-            while (all.size() < body_start + want_body) {
+            const auto he = all.find("\r\n\r\n");
+            size_t have_body = (he == std::string::npos) ? 0 : (all.size() - (he + 4));
+            while (have_body < want_body) {
                 char b[1024];
                 ssize_t n = ::recv(fd, b, sizeof(b), 0);
                 if (n <= 0) break;
                 all.append(b, static_cast<size_t>(n));
+                have_body += static_cast<size_t>(n);
             }
             seen_req = all;
             send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: " +
@@ -547,6 +552,69 @@ int main() {
         assert(diag.find("ok=1") != std::string::npos && diag.find("trunc=0") != std::string::npos);
         assert(diag.find("wire=") != std::string::npos);
         assert(seen_req.find("Content-Type: application/msgpack\r\n") != std::string::npos);
+    }
+
+    // 12. MP3 decode + downmix + resample to 24 kHz mono from real lame-encoded fixtures.
+    {
+        std::vector<int16_t> pcm;
+        int sr = 0;
+        const std::string m1(reinterpret_cast<const char*>(fish_mp3_fixture::kMono24k), fish_mp3_fixture::kMono24kSize);
+        assert(decode_mp3_bytes_to_pcm24k(m1, pcm, sr));
+        assert(sr == 24000);
+        assert(pcm.size() > 3500 && pcm.size() < 6500);
+        double energy = 0;
+        for (int16_t v : pcm) energy += static_cast<double>(v) * v;
+        assert(energy / pcm.size() > 100.0 * 100.0); // non-silent 440 Hz tone
+
+        std::vector<int16_t> pcm2;
+        const std::string m2(reinterpret_cast<const char*>(fish_mp3_fixture::kStereo44k), fish_mp3_fixture::kStereo44kSize);
+        assert(decode_mp3_bytes_to_pcm24k(m2, pcm2, sr));
+        assert(sr == 44100);
+        assert(pcm2.size() > 5000 && pcm2.size() < 8200); // ~0.25 s at 24 kHz (+ MP3 frame padding)
+    }
+
+    // 13. Fish TTS now requests JSON format="mp3" and returns decoded 24 kHz PCM from audio/mpeg body.
+    {
+        const std::string mp3(reinterpret_cast<const char*>(fish_mp3_fixture::kMono24k), fish_mp3_fixture::kMono24kSize);
+        std::string seen_req;
+        TcpOnce srv([&](int fd) {
+            std::string hdr = read_headers(fd);
+            size_t want_body = 0;
+            auto cl_pos = hdr.find("Content-Length:");
+            if (cl_pos != std::string::npos) want_body = std::stoul(hdr.substr(cl_pos + 15));
+            std::string all = hdr;
+            const auto he = all.find("\r\n\r\n");
+            size_t have_body = (he == std::string::npos) ? 0 : (all.size() - (he + 4));
+            while (have_body < want_body) {
+                char b[1024];
+                ssize_t n = ::recv(fd, b, sizeof(b), 0);
+                if (n <= 0) break;
+                all.append(b, static_cast<size_t>(n));
+                have_body += static_cast<size_t>(n);
+            }
+            seen_req = all;
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: " +
+                         std::to_string(mp3.size()) + "\r\nConnection: close\r\n\r\n" + mp3);
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1/tts";
+        cfg.tts_api_key = "fish_mp3_key";
+        cfg.tts_model = "s3-pro";
+        cfg.tts_voice = "refv";
+        std::vector<int16_t> got;
+        std::string err;
+        assert(stream_tts_pcm(cfg, "Привет", nullptr,
+            [&](const std::vector<int16_t>& p, bool) { got.insert(got.end(), p.begin(), p.end()); return true; }, err));
+        assert(got.size() > 3500 && got.size() < 6500);
+        assert(seen_req.find("model: s3-pro\r\n") != std::string::npos);
+        assert(seen_req.find("Authorization: Bearer fish_mp3_key\r\n") != std::string::npos);
+        assert(seen_req.find("Content-Type: application/json\r\n") != std::string::npos);
+        json::Value wb;
+        const auto hdr_end = seen_req.find("\r\n\r\n");
+        assert(hdr_end != std::string::npos && json::Parser::parse(seen_req.substr(hdr_end + 4), wb));
+        assert(wb.get("format") && wb.get("format")->as_str() == "mp3");
+        assert(wb.get("sample_rate") == nullptr);
+        assert(wb.get("reference_id") && wb.get("reference_id")->as_str() == "refv");
     }
 
     std::cout << "custom_speech_test OK\n";

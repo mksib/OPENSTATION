@@ -147,7 +147,7 @@
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "2.0.43-test_6";
+constexpr const char* kFirmwareVersion = "2.0.43-test_7";
 constexpr const char* kBtExplicitOffPath = "/data/local/openstation/.bt_explicit_off";
 constexpr const char* kPostOtaWizardPath = "/data/local/openstation/post_ota_wizard.ver";
 constexpr const char* kLastBootedFwPath = "/data/local/openstation/.last_booted_fw_ver";
@@ -11417,24 +11417,16 @@ fi
                         [&](const std::vector<int16_t>& pcm, bool) -> bool {
                             samples += pcm.size();
                             return true;
-                        }, tts_err, chk_fish ? 90000 : 180000);
-                    std::string wav_diag;
-                    if ((!ok || samples == 0) && chk_fish) {
-                        std::vector<int16_t> wpcm;
-                        int wsr = 0;
-                        openstation::fetch_fish_tts_buffer(probe_cfg, "Проверка", false, "wav", &stop_flag,
-                                                           wpcm, wsr, wav_diag, 20000, 25000);
-                    }
+                        }, tts_err, chk_fish ? 60000 : 180000);
                     if (!ok || samples == 0) {
-                        std::string full_err = "TTS проверка не прошла [v2.0.43-test_6]: " +
+                        const std::string full_err = "TTS проверка не прошла [v2.0.43-test_7]: " +
                             (tts_err.empty() ? "пустой ответ" : tts_err);
-                        if (!wav_diag.empty()) full_err += " | wav-json: " + wav_diag;
                         return err_json(full_err, 502);
                     }
                     json::Value out = json::Value::make_obj();
                     out["ok"] = json::Value::make_bool(true);
                     out["message"] = json::Value::make_str(std::string("TTS работает: получено ") +
-                        std::to_string(samples * 2) + " байт PCM (24 кГц)" + (chk_fish ? " [fish-buffered v2.0.43-test_6]" : " [v2.0.43-test_6]"));
+                        std::to_string(samples * 2) + " байт PCM (24 кГц)" + (chk_fish ? " [fish-mp3 v2.0.43-test_7]" : " [v2.0.43-test_7]"));
                     return HttpResponse::json(out.dump(-1), 200);
                 }
 
