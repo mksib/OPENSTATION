@@ -4,15 +4,15 @@
   "channel": "max",
   "device": "yandexstation_2",
   "isBeta": false,
-  "version": "2.0.43-test_8",
+  "version": "2.0.43-test_9",
   "autonomous": true,
-  "changelog": "2.0.43-test_8: потоковый Fish TTS в ответах без инструментов, живые ответы Fish WS в проверке и предпросмотре, корректное прерывание хода, без дублей меток TTS.",
-  "buildTimeUtc": "2026-12-27T18:26:35Z",
+  "changelog": "2.0.43-test_9: диагностика таймаутов частичных бинарных кадров Fish WS и прогресса простоя (счётчики rx_bytes, pending, frame, frag_bytes, idle_ms, состояние partial binary), версия 2.0.43-test_9.",
+  "buildTimeUtc": "2026-12-27T19:45:43Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 18401720,
-      "sha256": "cac5c8b87416bd75af5fa01a128fd16b9526ea5e38334eab9b5c9670b244b63e",
+      "size": 18406376,
+      "sha256": "2c21a03aea7b5577a693a39bbaa58ace71534529253491a11172f8f19503ee32",
       "url": "https://raw.githubusercontent.com/mksib/OPENSTATION/ota/max/firmware/openstationd"
     },
     "bootlogod": {
