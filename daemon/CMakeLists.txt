@@ -383,6 +383,8 @@ if(OPENSTATION_BUILD_TESTS)
     openstation_add_test(grounded_search_test tests/grounded_search_test.cpp src/net/grounded_search.cpp)
     openstation_add_test(searxng_search_test tests/searxng_search_test.cpp src/net/searxng_search.cpp src/config.cpp)
     target_link_libraries(searxng_search_test PRIVATE Threads::Threads)
+    openstation_add_test(external_tools_test tests/external_tools_test.cpp src/config.cpp)
+    target_link_libraries(external_tools_test PRIVATE Threads::Threads)
     openstation_add_test(short_music_command_test tests/short_music_command_test.cpp
         src/assistant/gemini_live_parser.cpp src/assistant/assistant_catalog.cpp)
     openstation_add_test(live_event_gemini_parser_test tests/live_event_gemini_parser_test.cpp

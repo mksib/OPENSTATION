@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "system/accessibility_component.hpp"
 #include "assistant/cloud_chat.hpp"
+#include "assistant/external_tools.hpp"
 #include "assistant/assistant_voices.hpp"
 #include "hw/face_styles.hpp"
 #include "utils/logger.hpp"
@@ -792,6 +793,11 @@ json::Value DaemonConfig::to_json() const {
     ast["routing"] = Value::make_str(assistant.routing);
     ast["pcAddress"] = Value::make_str(assistant.pc_address);
     ast["pcModel"] = Value::make_str(assistant.pc_model);
+    {
+        Value htl = Value::make_arr();
+        for (const auto& n : assistant.http_tool_allowlist) htl.push(Value::make_str(n));
+        ast["httpToolAllowlist"] = std::move(htl);
+    }
     ast["searchBackend"] = Value::make_str(assistant.search_backend);
     ast["searxngUrl"] = Value::make_str(assistant.searxng_url);
     ast["cloudProvider"] = Value::make_str(assistant.cloud_provider);
@@ -1170,6 +1176,13 @@ void DaemonConfig::from_json(const json::Value& v) {
         if (auto* x = ast->get("routing"); x && x->is_str()) assistant.routing = x->as_str();
         if (auto* x = ast->get("pcAddress"); x && x->is_str()) assistant.pc_address = x->as_str();
         if (auto* x = ast->get("pcModel"); x && x->is_str()) assistant.pc_model = x->as_str();
+        if (const auto* h = ast->get("httpToolAllowlist")) {
+            assistant.http_tool_allowlist.clear();
+            if (openstation::is_valid_http_tool_allowlist_json(*h)) {
+                for (const auto& el : h->arr_val) assistant.http_tool_allowlist.push_back(el.as_str());
+            }
+            // Invalid stored policy stays empty (fail closed) rather than defaulting to 5 tools.
+        }
         if (auto* x = ast->get("searchBackend"); x && x->is_str()) assistant.search_backend = x->as_str();
         if (auto* x = ast->get("searxngUrl"); x && x->is_str()) assistant.searxng_url = x->as_str();
         const std::string prev_provider = assistant.cloud_provider;
