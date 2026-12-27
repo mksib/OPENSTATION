@@ -15,6 +15,7 @@
 #include "assistant/voice_intent.hpp"
 #include "assistant/artist_request.hpp"
 #include "assistant/volume_command.hpp"
+#include "assistant/tool_call_scope.hpp"
 #include "assistant/command_transcript_gate.hpp"
 #include "assistant/assistant_catalog.hpp"
 #include "assistant/music_speech_gate.hpp"
@@ -242,12 +243,7 @@ std::string url_encode_query(const std::string& s) {
 // True while the session worker runs a tool call. Profile changes made from there must
 // reconnect the current session, not stop it or start a new one from the session thread
 // (that would detach the running worker and leave two Live sessions alive).
-thread_local bool t_in_session_tool_call = false;
-
-struct SessionToolCallScope {
-    SessionToolCallScope() { t_in_session_tool_call = true; }
-    ~SessionToolCallScope() { t_in_session_tool_call = false; }
-};
+using openstation::SessionToolCallScope;
 
 static std::string utf8_to_lower_ru(const std::string& s) {
     std::string out;
@@ -1391,7 +1387,7 @@ void AssistantManager::set_profile_override(const AssistantProfile& profile) {
          profile.temperature, profile.follow_up_sec);
     // A voice/persona change only takes effect on a new Live setup. From a tool call the
     // running session reconnects with the new profile; otherwise the session is ended.
-    if (t_in_session_tool_call) {
+    if (openstation::tool_scope_detail::in_session_tool_call) {
         profile_reload_requested_.store(true);
     } else if (is_active()) {
         stop_session("profile_change");
@@ -1409,7 +1405,7 @@ void AssistantManager::clear_profile_override() {
     }
     if (was_active) {
         LOGI("Assistant", "Profile override cleared (config.json untouched)");
-        if (t_in_session_tool_call) {
+        if (openstation::tool_scope_detail::in_session_tool_call) {
             profile_reload_requested_.store(true);
         } else if (is_active()) {
             stop_session("profile_clear");
@@ -1472,7 +1468,7 @@ bool AssistantManager::preview_voice(const std::string& voice, const std::string
         if (!voice_known((uses_openai(cfg_) || uses_chatgpt_oauth(cfg_)) ? "openai" : "gemini", voice)) return false;
     }
     // A preview is its own one-shot session; never start it from inside a live tool call.
-    if (t_in_session_tool_call) return false;
+    if (openstation::tool_scope_detail::in_session_tool_call) return false;
     {
         std::lock_guard<std::mutex> lk(profile_mu_);
         preview_voice_name_ = voice;
@@ -1486,7 +1482,7 @@ bool AssistantManager::greet_persona(const std::string& greeting) {
     const std::string clean = trim_str(greeting);
     if (clean.empty()) return false;
     if (!running_.load()) return false;
-    if (t_in_session_tool_call) {
+    if (openstation::tool_scope_detail::in_session_tool_call) {
         // Inside a live dialog: the reconnect after this tool call greets in the new voice.
         {
             std::lock_guard<std::mutex> lk(profile_mu_);

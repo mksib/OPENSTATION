@@ -236,6 +236,7 @@ struct AssistantConfig {
     std::string openai_oauth_voice = "marin";
     std::string openai_oauth_model = "gpt-6.2-sol";
     std::string openai_oauth_proxy = "smart-auto";
+    std::vector<std::string> http_tool_allowlist = {"set_volume", "get_device_status", "set_eq_preset", "music_control", "manage_timer"};
 };
 
 // Cloud voice backends that share the wake word / session / tool pipeline.

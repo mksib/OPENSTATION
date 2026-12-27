@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "system/accessibility_component.hpp"
 #include "assistant/cloud_chat.hpp"
+#include "assistant/external_tools.hpp"
 #include "assistant/assistant_voices.hpp"
 #include "hw/face_styles.hpp"
 #include "utils/logger.hpp"
@@ -884,6 +885,11 @@ json::Value DaemonConfig::to_json() const {
         for (const auto& s : assistant.memory_notes) mn.push(Value::make_str(s));
         ast["memoryNotes"] = std::move(mn);
     }
+    {
+        Value htl = Value::make_arr();
+        for (const auto& n : assistant.http_tool_allowlist) htl.push(Value::make_str(n));
+        ast["httpToolAllowlist"] = std::move(htl);
+    }
     root["assistant"] = std::move(ast);
 
     Value wy = Value::make_obj();
@@ -1339,6 +1345,13 @@ void DaemonConfig::from_json(const json::Value& v) {
             for (const auto& item : mn->arr_val) {
                 if (item.is_str()) assistant.memory_notes.push_back(item.as_str());
             }
+        }
+        if (const auto* h = ast->get("httpToolAllowlist")) {
+            assistant.http_tool_allowlist.clear();
+            if (openstation::is_valid_http_tool_allowlist_json(*h)) {
+                for (const auto& el : h->arr_val) assistant.http_tool_allowlist.push_back(el.as_str());
+            }
+            // Invalid stored policy stays empty (fail closed) rather than defaulting to 5 tools.
         }
     }
 
