@@ -45,9 +45,10 @@ struct HttpBaseUrl {
     int port = 0;
     std::string base;        // scheme://host[:port] + normalized path (no trailing '/', no trailing /v1)
     std::string origin;      // canonical scheme://host:port
+    bool fish_tts = false;   // Fish Audio / Fish Speech native /v1/tts endpoint
 
     std::string stt_endpoint() const { return base + "/v1/audio/transcriptions"; }
-    std::string tts_endpoint() const { return base + "/v1/audio/speech"; }
+    std::string tts_endpoint() const { return base + (fish_tts ? "/v1/tts" : "/v1/audio/speech"); }
 };
 
 inline bool parse_host_port(const std::string& authority, int default_port,
@@ -124,7 +125,10 @@ inline bool validate_http_base(const std::string& raw, HttpBaseUrl& out, std::st
     out.port = port;
     out.host_port = host_port;
     out.origin = scheme + "://" + lower_ascii(host_port);
-    out.base = out.origin + path;
+    const bool fish = (host == "api.fish.audio") ||
+                      (path.size() >= 7 && path.compare(path.size() - 7, 7, "/v1/tts") == 0);
+    out.fish_tts = fish;
+    out.base = fish ? out.origin : (out.origin + path);
     return true;
 }
 
@@ -315,13 +319,14 @@ struct MultipartBody {
     std::string body;
 };
 
-inline MultipartBody make_stt_multipart(const std::string& boundary, const std::string& wav) {
+inline MultipartBody make_stt_multipart(const std::string& boundary, const std::string& wav,
+                                        const std::string& model = "whisper-1") {
     MultipartBody m;
     m.content_type = "multipart/form-data; boundary=" + boundary;
     auto field = [&](const std::string& name, const std::string& value) {
         m.body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n";
     };
-    field("model", "whisper-1");
+    field("model", model.empty() ? "whisper-1" : model);
     field("response_format", "json");
     m.body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
               "Content-Type: audio/wav\r\n\r\n";
@@ -397,6 +402,45 @@ inline bool custom_stt_allow_fallback(bool pcm_nonempty, bool aborted_or_muted) 
 inline bool custom_speech_route_allowed(const std::string& routing, bool service) {
     if (service) return false;
     return routing == "pc" || routing == "cloud";
+}
+
+// Fish Audio model header values (docs.fish.audio OpenAPI model enum; Fish has no /v1/models endpoint).
+inline std::vector<std::string> fish_tts_models() {
+    return {"s3-pro", "s2.1-pro", "s2.1-pro-free", "s2-pro", "s1", "drama-3"};
+}
+
+// TTS request body: Fish Audio/Fish Speech native schema vs OpenAI /v1/audio/speech schema.
+inline json::Value make_tts_request_body(const std::string& text, const std::string& model,
+                                         const std::string& voice, bool fish_tts,
+                                         int sample_rate = 24000) {
+    json::Value body = json::Value::make_obj();
+    if (fish_tts) {
+        body["text"] = json::Value::make_str(text);
+        if (!trim(voice).empty()) body["reference_id"] = json::Value::make_str(trim(voice));
+        body["format"] = json::Value::make_str("pcm");
+        body["sample_rate"] = json::Value::make_int(sample_rate);
+    } else {
+        body["input"] = json::Value::make_str(text);
+        body["model"] = json::Value::make_str(model);
+        body["voice"] = json::Value::make_str(voice);
+        body["response_format"] = json::Value::make_str("pcm");
+    }
+    return body;
+}
+
+// Models list URL for HTTP OpenAI STT (<base>/v1/models) or Deepgram-style WS STT (http(s) authority /v1/models).
+// Returns empty string when URL fails both validators.
+inline std::string stt_models_url_for(const std::string& raw) {
+    HttpBaseUrl hu;
+    std::string err;
+    if (validate_http_base(raw, hu, err)) return hu.base + "/v1/models";
+    WsSttUrl wu;
+    if (!validate_ws_stt_url(raw, wu, err)) return {};
+    const auto scheme_end = raw.find("://");
+    const std::string rest = raw.substr(scheme_end + 3);
+    const auto slash = rest.find('/');
+    const std::string authority = rest.substr(0, slash);
+    return std::string(wu.tls ? "https://" : "http://") + authority + "/v1/models";
 }
 
 } // namespace openstation::speech

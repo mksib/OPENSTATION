@@ -175,6 +175,7 @@ struct AssistantConfig {
     std::string stt_backend = "stock"; // stock | custom
     std::string tts_backend = "stock"; // stock | custom
     std::string stt_url;               // http(s) OpenAI transcriptions base or ws(s) Deepgram URL
+    std::string stt_model = "whisper-1"; // model field for HTTP multipart STT
     std::string tts_url;               // http(s) OpenAI speech base
     std::string stt_api_key;           // write-only via public JSON; raw only in private 0600 save
     std::string tts_api_key;

@@ -491,6 +491,8 @@ void DaemonConfig::sanitize_and_validate() {
     if (assistant.stt_backend != "custom") assistant.stt_backend = "stock";
     if (assistant.tts_backend != "custom") assistant.tts_backend = "stock";
     if (assistant.stt_url.size() > 1024) assistant.stt_url.clear();
+    if (assistant.stt_model.empty() || assistant.stt_model.size() > 128 || speech::has_url_bad_chars(assistant.stt_model))
+        assistant.stt_model = "whisper-1";
     if (assistant.tts_url.size() > 1024) assistant.tts_url.clear();
     if (!speech::valid_api_key(assistant.stt_api_key)) assistant.stt_api_key.clear();
     if (!speech::valid_api_key(assistant.tts_api_key)) assistant.tts_api_key.clear();
@@ -820,6 +822,7 @@ json::Value DaemonConfig::to_json() const {
     ast["sttBackend"] = Value::make_str(assistant.stt_backend);
     ast["ttsBackend"] = Value::make_str(assistant.tts_backend);
     ast["sttUrl"] = Value::make_str(assistant.stt_url);
+    ast["sttModel"] = Value::make_str(assistant.stt_model);
     ast["ttsUrl"] = Value::make_str(assistant.tts_url);
     ast["sttApiKey"] = Value::make_str(""); // write-only; raw persisted only by save()
     ast["sttApiKeySet"] = Value::make_bool(!assistant.stt_api_key.empty());
@@ -1246,6 +1249,8 @@ void DaemonConfig::from_json(const json::Value& v) {
             assistant.tts_voice = speech::trim(x->as_str());
         if (auto* x = ast->get("ttsModel"); x && x->is_str() && !speech::trim(x->as_str()).empty())
             assistant.tts_model = speech::trim(x->as_str());
+        if (auto* x = ast->get("sttModel"); x && x->is_str() && !speech::trim(x->as_str()).empty())
+            assistant.stt_model = speech::trim(x->as_str());
         const std::string prev_provider = assistant.cloud_provider;
         const std::string prev_workspace = assistant.cloud_workspace;
         const std::string prev_base_url = assistant.cloud_base_url;

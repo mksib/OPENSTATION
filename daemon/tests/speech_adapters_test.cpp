@@ -168,6 +168,48 @@ int main() {
         assert(!speech::validate_speech_patch(bad_full.get("assistant"), after.assistant, verr));
     }
 
+    // Fish Audio native TTS URL normalization, body schema and model list.
+    {
+        speech::HttpBaseUrl fu;
+        assert(speech::validate_http_base("https://api.fish.audio/v1/tts", fu, err));
+        assert(fu.fish_tts && fu.tts_endpoint() == "https://api.fish.audio/v1/tts");
+        assert(speech::validate_http_base("https://api.fish.audio/v1", fu, err));
+        assert(fu.fish_tts && fu.tts_endpoint() == "https://api.fish.audio/v1/tts");
+        assert(speech::validate_http_base("https://api.fish.audio", fu, err));
+        assert(fu.fish_tts && fu.tts_endpoint() == "https://api.fish.audio/v1/tts");
+        assert(speech::validate_http_base("http://192.168.1.20:8080/v1/tts", fu, err));
+        assert(fu.fish_tts && fu.tts_endpoint() == "http://192.168.1.20:8080/v1/tts");
+
+        auto fb = speech::make_tts_request_body("Привет", "s3-pro", "933563129e564b19a115bedd57b7406a", true);
+        assert(fb.get("text") && fb.get("text")->as_str() == "Привет");
+        assert(fb.get("reference_id") && fb.get("reference_id")->as_str() == "933563129e564b19a115bedd57b7406a");
+        assert(fb.get("format") && fb.get("format")->as_str() == "pcm");
+        assert(fb.get("sample_rate") && fb.get("sample_rate")->as_int() == 24000);
+        assert(!fb.get("input") && !fb.get("voice") && !fb.get("response_format") && !fb.get("model"));
+
+        speech::HttpBaseUrl ou;
+        assert(speech::validate_http_base("http://192.168.1.20:8000/v1", ou, err));
+        assert(!ou.fish_tts && ou.tts_endpoint() == "http://192.168.1.20:8000/v1/audio/speech");
+        auto ob = speech::make_tts_request_body("Привет", "tts-1", "alloy", false);
+        assert(ob.get("input") && ob.get("response_format") && !ob.get("text") && !ob.get("sample_rate"));
+
+        const auto fm = speech::fish_tts_models();
+        assert(!fm.empty() && fm.front() == "s3-pro");
+    }
+
+    // STT models list URL derivation and custom STT model field.
+    assert(speech::stt_models_url_for("http://192.168.1.20:8000/v1") == "http://192.168.1.20:8000/v1/models");
+    assert(speech::stt_models_url_for("ws://192.168.1.20:8080/v1/listen") == "http://192.168.1.20:8080/v1/models");
+    assert(speech::stt_models_url_for("ftp://bad").empty());
+    {
+        const std::vector<int16_t> pcm16(1600, 0);
+        const auto wav = speech::make_pcm16_wav(pcm16, 16000);
+        auto mp2 = speech::make_stt_multipart("bnd", wav, "large-v3");
+        assert(mp2.body.find("name=\"model\"\r\n\r\nlarge-v3") != std::string::npos);
+    }
+    check_patch(R"({"sttModel":"large-v3"})", true);
+    check_patch(R"({"sttModel":""})", false);
+
     ::unlink(c.path.c_str());
     std::cout << "speech_adapters_test OK\n";
     return 0;

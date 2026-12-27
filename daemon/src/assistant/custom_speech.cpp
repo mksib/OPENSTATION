@@ -30,7 +30,7 @@ bool http_stt_transcribe(const AssistantConfig& cfg, const std::vector<int16_t>&
         return false;
     }
     const auto wav = speech::make_pcm16_wav(pcm_16k, 16000);
-    const auto mp = speech::make_stt_multipart("----openstationStt7f3a9c1e", wav);
+    const auto mp = speech::make_stt_multipart("----openstationStt7f3a9c1e", wav, cfg.stt_model);
     HttpClientRequest req;
     req.method = "POST";
     req.url = u.stt_endpoint();
@@ -208,29 +208,26 @@ void CustomWsStt::worker_loop(speech::WsSttUrl u, std::string key) {
 bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
                     std::atomic<bool>* abort_req,
                     const std::function<bool(const std::vector<int16_t>&, bool)>& on_pcm,
-                    std::string& err) {
+                    std::string& err, int timeout_ms) {
     speech::HttpBaseUrl u;
     if (!speech::validate_http_base(cfg.tts_url, u, err)) return false;
     if (!cfg.tts_api_key.empty() && !speech::valid_api_key(cfg.tts_api_key)) {
         err = "invalid tts api key";
         return false;
     }
-    json::Value body = json::Value::make_obj();
-    body["input"] = json::Value::make_str(segment);
-    body["model"] = json::Value::make_str(cfg.tts_model);
-    body["voice"] = json::Value::make_str(cfg.tts_voice);
-    body["response_format"] = json::Value::make_str("pcm");
+    const json::Value body = speech::make_tts_request_body(segment, cfg.tts_model, cfg.tts_voice, u.fish_tts, 24000);
 
     HttpClientRequest req;
     req.method = "POST";
     req.url = u.tts_endpoint();
     req.headers["Content-Type"] = "application/json";
     req.headers["Accept"] = "audio/pcm";
+    if (u.fish_tts && !cfg.tts_model.empty()) req.headers["model"] = cfg.tts_model;
     if (!cfg.tts_api_key.empty()) req.headers["Authorization"] = "Bearer " + cfg.tts_api_key;
     req.body = body.dump(-1);
     req.verify_tls = true;
     req.max_redirects = 0;
-    req.timeout_ms = 45000;      // 45 s segment cap
+    req.timeout_ms = timeout_ms;  // default 45 s segment cap (20 s for endpoint Check)
     req.idle_timeout_ms = 5000;  // 5 s first-byte / inter-read idle deadline
     req.stream_chunked = true;
     req.max_body_bytes = 8 * 1024 * 1024;

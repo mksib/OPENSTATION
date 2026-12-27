@@ -39,6 +39,7 @@ inline bool validate_speech_patch(const json::Value* ast_patch, const AssistantC
     if (!str_field("ttsUrl", tmp, true)) return false;
     if (!str_field("ttsVoice", tmp, false)) return false;
     if (!str_field("ttsModel", tmp, false)) return false;
+    if (!str_field("sttModel", tmp, false)) return false;
 
     const auto* stt_url_v = ast_patch->get("sttUrl");
     if ((stt_url_v && !after.stt_url.empty()) || after.stt_backend == "custom") {

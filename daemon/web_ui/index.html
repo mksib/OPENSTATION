@@ -820,11 +820,13 @@
                 <option value="searxng">SearXNG (свой сервер)</option>
               </select>
             </div>
-            <div class="form-row">
-              <label for="astSearxngUrl">Адрес SearXNG (searxngUrl)</label>
-              <input type="text" id="astSearxngUrl" maxlength="512" placeholder="http://192.168.1.10:8888" autocomplete="off" />
+            <div id="astSearxngFields" hidden>
+              <div class="form-row">
+                <label for="astSearxngUrl">Адрес SearXNG (searxngUrl)</label>
+                <input type="text" id="astSearxngUrl" maxlength="512" placeholder="http://192.168.1.10:8888" autocomplete="off" />
+              </div>
+              <p class="hint">SearXNG запрашивается по адресу <code>searxngUrl/search?q=…&amp;format=json</code> без API-ключей и перенаправлений (лимит 4.5 с). На сервере SearXNG обязательно должен быть включён формат JSON (<code>format=json</code> в <code>settings.yml</code>): если сервер не разрешает JSON или возвращает <strong>403</strong> / ошибку / таймаут, колонка автоматически использует бесплатный встроенный поиск. Адрес берётся только из настроек (параметры URL от модели игнорируются). По <code>http://</code> поисковый запрос передаётся по локальной сети без шифрования.</p>
             </div>
-            <p class="hint">SearXNG запрашивается по адресу <code>searxngUrl/search?q=…&amp;format=json</code> без API-ключей и перенаправлений (лимит 4.5 с). На сервере SearXNG обязательно должен быть включён формат JSON (<code>format=json</code> в <code>settings.yml</code>): если сервер не разрешает JSON или возвращает <strong>403</strong> / ошибку / таймаут, колонка автоматически использует бесплатный встроенный поиск. Адрес берётся только из настроек (параметры URL от модели игнорируются). По <code>http://</code> поисковый запрос передаётся по локальной сети без шифрования.</p>
             <div id="astPcFields" hidden>
               <div class="form-row">
                 <label for="astPcAddress">Адрес ПК и порт</label>
@@ -850,54 +852,6 @@
               </div>
               <p class="hint">Адрес ПК: старый формат host:port (HTTP) или явный origin http:// / https:// с доменом, IPv4 или [IPv6] (другие пути, логин/пароль в URL, ?query и #fragment запрещены; перенаправления не выполняются). Необязательный ключ pcApiKey отправляется как Bearer только на сервер ПК, хранится скрытым и не выводится в панель. Для инструментов сервер и модель на ПК должны поддерживать function calling (tools): включённые инструменты дают ПК права на управление станцией (музыка, громкость, таймеры, умный дом), поэтому подключайте только доверенный ПК. По http:// запросы и ключ передаются по сети открытым текстом — используйте https:// или изолированную доверенную LAN.</p>
               <p class="hint">Нужен сервер с API OpenAI по HTTP в доверенной домашней сети. Станция добавит /v1/chat/completions. Текст передаётся без шифрования.</p>
-            </div>
-            <div id="astCustomSpeechFields" hidden>
-              <div class="form-row">
-                <label for="astSttBackend">Распознавание речи (STT)</label>
-                <select id="astSttBackend">
-                  <option value="stock">Стандартное (GigaAM / облако)</option>
-                  <option value="custom">Свой сервис (HTTP OpenAI или WebSocket Deepgram)</option>
-                </select>
-              </div>
-              <div class="form-row">
-                <label for="astSttUrl">Адрес STT (sttUrl)</label>
-                <input type="text" id="astSttUrl" placeholder="http://192.168.1.20:8000/v1 или ws://192.168.1.20:8080/v1/listen" autocomplete="off" />
-              </div>
-              <div class="form-row">
-                <label for="astSttApiKey">Ключ STT (необязательно)</label>
-                <input type="password" id="astSttApiKey" placeholder="Оставьте пустым, чтобы не менять" autocomplete="new-password" />
-              </div>
-              <div class="form-row">
-                <label><input type="checkbox" id="astSttApiKeyClear" /> Удалить сохранённый ключ STT</label>
-              </div>
-              <div class="form-row">
-                <label for="astTtsBackend">Озвучка ответов (TTS)</label>
-                <select id="astTtsBackend">
-                  <option value="stock">Стандартная (локальный синтез на станции)</option>
-                  <option value="custom">Свой сервис (HTTP OpenAI, поток PCM)</option>
-                </select>
-              </div>
-              <div class="form-row">
-                <label for="astTtsUrl">Адрес TTS (ttsUrl)</label>
-                <input type="text" id="astTtsUrl" placeholder="http://192.168.1.20:8000/v1" autocomplete="off" />
-              </div>
-              <div class="form-row">
-                <label for="astTtsVoice">Голос TTS (ttsVoice)</label>
-                <input type="text" id="astTtsVoice" placeholder="alloy" autocomplete="off" />
-              </div>
-              <div class="form-row">
-                <label for="astTtsModel">Модель TTS (ttsModel)</label>
-                <input type="text" id="astTtsModel" placeholder="tts-1" autocomplete="off" />
-              </div>
-              <div class="form-row">
-                <label for="astTtsApiKey">Ключ TTS (необязательно)</label>
-                <input type="password" id="astTtsApiKey" placeholder="Оставьте пустым, чтобы не менять" autocomplete="new-password" />
-              </div>
-              <div class="form-row">
-                <label><input type="checkbox" id="astTtsApiKeyClear" /> Удалить сохранённый ключ TTS</label>
-              </div>
-              <p class="hint">Форматы: HTTP STT — POST {sttUrl}/v1/audio/transcriptions (WAV 16 кГц mono, model=whisper-1); WS STT — полный Deepgram-совместимый адрес (путь /v1/listen по умолчанию, параметры model/language сохраняются). HTTP TTS — POST {ttsUrl}/v1/audio/speech с response_format=pcm (PCM16 24 кГц потоком, голос по умолчанию alloy, модель tts-1). Ключи: Authorization Bearer для HTTP, Token для WS; пустое поле ключа сохраняет старый, смена адреса (origin) сбрасывает ключ без нового.</p>
-              <p class="hint">Локальный запасной вариант: при ошибке своего STT станция один раз пробует GigaAM на сохранённом аудио (без повторной облачной загрузки). При ошибке своего TTS станция озвучивает текущее и следующие предложения штатной речью. При http:// или ws:// речь и ключи передаются по сети без шифрования — используйте только доверенную локальную сеть (для шифрования нужны https:// и wss://).</p>
             </div>
             <div id="astCloudFields" hidden>
               <div class="cloud-custom-tabs-bar">
@@ -980,6 +934,88 @@
                 <button type="button" class="btn btn-accent" id="astCloudSave">Сохранить и выбрать модель</button>
                 <button type="button" class="btn" id="astCloudClear">Удалить ключ</button>
               </div>
+            </div>
+            <div id="astCustomSpeechFields" hidden>
+              <div class="form-row">
+                <label for="astSttBackend">Распознавание речи (STT)</label>
+                <select id="astSttBackend">
+                  <option value="stock">Стандартное (GigaAM / облако)</option>
+                  <option value="custom">Свой сервис (HTTP OpenAI или WebSocket Deepgram)</option>
+                </select>
+              </div>
+              <div id="astSttCustomFields" hidden>
+                <div class="form-row">
+                  <label for="astSttUrl">Адрес STT (sttUrl)</label>
+                  <input type="text" id="astSttUrl" placeholder="http://192.168.1.20:8000/v1 или ws://192.168.1.20:8080/v1/listen" autocomplete="off" />
+                </div>
+                <div class="form-row">
+                  <label for="astSttModel">Модель STT (sttModel)</label>
+                  <div class="cloud-model-row">
+                    <input type="text" id="astSttModel" list="astSttModelDatalist" maxlength="128" placeholder="whisper-1" autocomplete="off" />
+                    <button type="button" class="btn" id="btnAstSttModels">Список</button>
+                  </div>
+                  <datalist id="astSttModelDatalist"></datalist>
+                  <div id="astSttModelsBox" class="cloud-models-dropdown" hidden></div>
+                  <div class="hint" id="astSttModelsHint">Нажмите «Список» для получения моделей сервера (HTTP STT) или введите ID вручную.</div>
+                </div>
+                <div class="form-row">
+                  <label for="astSttApiKey">Ключ STT (необязательно)</label>
+                  <input type="password" id="astSttApiKey" placeholder="Оставьте пустым, чтобы не менять" autocomplete="new-password" />
+                </div>
+                <div class="form-row">
+                  <label><input type="checkbox" id="astSttApiKeyClear" /> Удалить сохранённый ключ STT</label>
+                </div>
+                <div class="form-row">
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                    <button type="button" class="btn" id="btnAstSttCheck">Check</button>
+                    <span class="hint" id="astSttCheckStatus"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="astTtsBackend">Озвучка ответов (TTS)</label>
+                <select id="astTtsBackend">
+                  <option value="stock">Стандартная (локальный синтез на станции)</option>
+                  <option value="custom">Свой сервис (HTTP OpenAI или Fish Audio)</option>
+                </select>
+              </div>
+              <div id="astTtsCustomFields" hidden>
+                <div class="form-row">
+                  <label for="astTtsUrl">Адрес TTS (ttsUrl)</label>
+                  <input type="text" id="astTtsUrl" placeholder="http://192.168.1.20:8000/v1 или https://api.fish.audio/v1/tts" autocomplete="off" />
+                </div>
+                <div class="form-row">
+                  <label for="astTtsVoice">Голос TTS (ttsVoice / reference_id)</label>
+                  <input type="text" id="astTtsVoice" placeholder="alloy или Fish Audio reference_id" autocomplete="off" />
+                </div>
+                <div class="form-row">
+                  <label for="astTtsModel">Модель TTS (ttsModel)</label>
+                  <div class="cloud-model-row">
+                    <input type="text" id="astTtsModel" list="astTtsModelDatalist" maxlength="128" placeholder="tts-1 или s3-pro" autocomplete="off" />
+                    <button type="button" class="btn" id="btnAstTtsModels">Список</button>
+                  </div>
+                  <datalist id="astTtsModelDatalist"></datalist>
+                  <div id="astTtsModelsBox" class="cloud-models-dropdown" hidden></div>
+                  <div class="hint" id="astTtsModelsHint">Нажмите «Список», чтобы увидеть доступные модели сервера (для Fish Audio — модели s3-pro, s2.1-pro и др.).</div>
+                </div>
+                <div class="form-row">
+                  <label for="astTtsApiKey">Ключ TTS (необязательно)</label>
+                  <input type="password" id="astTtsApiKey" placeholder="Оставьте пустым, чтобы не менять" autocomplete="new-password" />
+                </div>
+                <div class="form-row">
+                  <label><input type="checkbox" id="astTtsApiKeyClear" /> Удалить сохранённый ключ TTS</label>
+                </div>
+                <div class="form-row">
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                    <button type="button" class="btn" id="btnAstTtsCheck">Check</button>
+                    <button type="button" class="btn" id="btnAstTtsPreview">Прослушать</button>
+                    <span class="hint" id="astTtsCheckStatus"></span>
+                  </div>
+                  <div class="hint">«Прослушать» озвучивает на колонке фразу «Привет, голосовая модель готова к работе» текущими полями выше (сохранение не требуется).</div>
+                </div>
+              </div>
+              <p class="hint">Форматы: HTTP STT — POST {sttUrl}/v1/audio/transcriptions (WAV 16 кГц mono, модель из поля STT); WS STT — полный Deepgram-совместимый адрес. HTTP TTS — POST {ttsUrl}/v1/audio/speech (OpenAI PCM 24 кГц) или POST {origin}/v1/tts для Fish Audio / Fish Speech (когда URL ведёт на api.fish.audio или путь заканчивается на /v1/tts): тело text/reference_id/format=pcm/sample_rate=24000 и заголовок model. Ключи: Authorization Bearer для HTTP/TTS, Token для WS STT; пустое поле ключа сохраняет старый, смена адреса (origin) сбрасывает ключ без нового.</p>
+              <p class="hint">Локальный запасной вариант: при ошибке своего STT станция один раз пробует GigaAM на сохранённом аудио (без повторной облачной загрузки). При ошибке своего TTS станция озвучивает текущее и следующие предложения штатной речью. При http:// или ws:// речь и ключи передаются по сети без шифрования — используйте только доверенную локальную сеть.</p>
             </div>
             <div id="astChatGptOAuthFields" hidden>
               <div class="status-banner warn" id="cgOauthBanner" style="margin-bottom:10px">

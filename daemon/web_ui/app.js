@@ -343,6 +343,11 @@
     if (["pc", "cloud", "chatgpt_oauth"].includes(value)) return { mode:"gemini", routing:value };
     return { mode:value, routing:"live" };
   }
+  function updateSpeechBackendFieldVisibility() {
+    if ($("astSttCustomFields")) $("astSttCustomFields").hidden = $("astSttBackend")?.value !== "custom";
+    if ($("astTtsCustomFields")) $("astTtsCustomFields").hidden = $("astTtsBackend")?.value !== "custom";
+    if ($("astSearxngFields")) $("astSearxngFields").hidden = $("astSearchBackend")?.value !== "searxng";
+  }
   function showRouting() {
     const mode = $("astMode").value;
     $("astPcFields").hidden = mode !== "pc";
@@ -358,6 +363,7 @@
       wyoming: "Запросы обрабатывает Home Assistant.",
       off: "Ассистент отключён. Сохранённые ключи останутся на станции."
     })[mode] || "";
+    updateSpeechBackendFieldVisibility();
   }
   function assistantSaveStatus(phase, message) {
     const el = $("astSaveStatus");
@@ -627,6 +633,105 @@
     $("astCloudWorkspace").value = c.cloudWorkspace || "";
     fillCloudProvider(c, $("astCloudProvider").value);
     showCloudProvider();
+  }
+  async function fetchSpeechModelsList(kind, silent = false) {
+    const prefix = kind === "stt" ? "Stt" : "Tts";
+    const btn = $("btnAst" + prefix + "Models");
+    const box = $("ast" + prefix + "ModelsBox");
+    const dl = $("ast" + prefix + "ModelDatalist");
+    const hint = $("ast" + prefix + "ModelsHint");
+    const input = $("ast" + prefix + "Model");
+    const url = ($("ast" + prefix + "Url")?.value || "").trim();
+    const apiKey = ($("ast" + prefix + "ApiKey")?.value || "").trim();
+    if (!url) {
+      if (!silent) showToast("Укажите адрес " + (kind === "stt" ? "STT" : "TTS"), true);
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = "Загрузка…"; }
+    try {
+      const r = await api("/api/assistant/" + kind + "_models", "POST", { url, apiKey });
+      const models = Array.isArray(r?.models) ? r.models : [];
+      if (!models.length) {
+        if (!silent) showToast("Сервер не вернул список моделей — введите ID вручную", true);
+        return;
+      }
+      if (dl) {
+        dl.replaceChildren(...models.map((m) => {
+          const o = document.createElement("option");
+          o.value = m;
+          return o;
+        }));
+      }
+      if (box) {
+        const curModel = (input?.value || "").trim();
+        box.replaceChildren(...models.map((m) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "cloud-model-item" + (m === curModel ? " active" : "");
+          b.textContent = m;
+          b.onclick = () => {
+            if (input) input.value = m;
+            box.querySelectorAll(".cloud-model-item").forEach((el) => el.classList.toggle("active", el === b));
+          };
+          return b;
+        }));
+        box.hidden = false;
+      }
+      if (hint) hint.textContent = `Найдено моделей: ${models.length}. Нажмите на модель выше или введите ID вручную.`;
+      if (!silent) showToast(`Загружено моделей: ${models.length}`);
+    } catch (e) {
+      if (!silent) showToast(e.message || "Не удалось получить список моделей", true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Список"; }
+    }
+  }
+  async function checkSpeechEndpoint(kind) {
+    const prefix = kind === "stt" ? "Stt" : "Tts";
+    const btn = $("btnAst" + prefix + "Check");
+    const status = $("ast" + prefix + "CheckStatus");
+    const body = {
+      url: ($("ast" + prefix + "Url")?.value || "").trim(),
+      model: ($("ast" + prefix + "Model")?.value || "").trim(),
+      voice: ($("ast" + prefix + "Voice")?.value || "").trim(),
+      apiKey: ($("ast" + prefix + "ApiKey")?.value || "").trim()
+    };
+    if (!body.url) { showToast("Сначала укажите адрес " + (kind === "stt" ? "STT" : "TTS"), true); return; }
+    if (btn) { btn.disabled = true; btn.textContent = "Проверка…"; }
+    if (status) status.textContent = "Проверка эндпоинта…";
+    try {
+      const r = await api("/api/assistant/" + kind + "_check", "POST", body);
+      if (status) status.textContent = "✓ " + (r?.message || "Проверка пройдена");
+      showToast("Проверка " + (kind === "stt" ? "STT" : "TTS") + " пройдена");
+    } catch (e) {
+      const msg = e.message || "Ошибка проверки эндпоинта";
+      if (status) status.textContent = msg;
+      showToast(msg, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Check"; }
+    }
+  }
+  async function previewCustomTts() {
+    const btn = $("btnAstTtsPreview");
+    const status = $("astTtsCheckStatus");
+    const body = {
+      url: ($("astTtsUrl")?.value || "").trim(),
+      model: ($("astTtsModel")?.value || "").trim(),
+      voice: ($("astTtsVoice")?.value || "").trim(),
+      apiKey: ($("astTtsApiKey")?.value || "").trim()
+    };
+    if (!body.url) { showToast("Сначала укажите адрес TTS", true); return; }
+    if (btn) { btn.disabled = true; btn.textContent = "Синтез…"; }
+    if (status) status.textContent = "Синтез и воспроизведение на колонке…";
+    try {
+      await api("/api/assistant/tts_preview", "POST", body);
+      if (status) status.textContent = "✓ Фраза произнесена на колонке";
+    } catch (e) {
+      const msg = e.message || "Предпрослушка не удалась";
+      if (status) status.textContent = msg;
+      showToast(msg, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Прослушать"; }
+    }
   }
   async function fetchCloudModelsList() {
     const btn = $("btnAstCloudModels");
@@ -1447,6 +1552,7 @@
       ast.sttBackend = $("astSttBackend")?.value === "custom" ? "custom" : "stock";
       ast.ttsBackend = $("astTtsBackend")?.value === "custom" ? "custom" : "stock";
       ast.sttUrl = $("astSttUrl")?.value.trim() || "";
+      ast.sttModel = $("astSttModel")?.value.trim() || "whisper-1";
       ast.ttsUrl = $("astTtsUrl")?.value.trim() || "";
       ast.ttsVoice = $("astTtsVoice")?.value.trim() || "alloy";
       ast.ttsModel = $("astTtsModel")?.value.trim() || "tts-1";
@@ -2901,6 +3007,7 @@
         syncCloud(c);
         if ($("astSearchBackend")) $("astSearchBackend").value = c.searchBackend === "searxng" ? "searxng" : "auto";
         if ($("astSearxngUrl") && (document.activeElement?.id !== "astSearxngUrl" || populateInputs)) $("astSearxngUrl").value = c.searxngUrl || "";
+        updateSpeechBackendFieldVisibility();
         if (populateInputs || !["astPcAddress", "astPcModel", "astPcToolsEnabled", "astPcApiKey", "astOauthProxy"].includes(document.activeElement?.id)) {
           if (canSyncAssistantChoice()) syncAssistantChoice(c);
           const effRouting = assistantSelection().routing;
@@ -3220,9 +3327,11 @@
         if ($("astSttBackend")) $("astSttBackend").value = cfgAst.sttBackend === "custom" ? "custom" : "stock";
         if ($("astTtsBackend")) $("astTtsBackend").value = cfgAst.ttsBackend === "custom" ? "custom" : "stock";
         if ($("astSttUrl") && document.activeElement !== $("astSttUrl")) $("astSttUrl").value = cfgAst.sttUrl || "";
+        if ($("astSttModel") && document.activeElement !== $("astSttModel")) $("astSttModel").value = cfgAst.sttModel || "whisper-1";
         if ($("astTtsUrl") && document.activeElement !== $("astTtsUrl")) $("astTtsUrl").value = cfgAst.ttsUrl || "";
         if ($("astTtsVoice") && document.activeElement !== $("astTtsVoice")) $("astTtsVoice").value = cfgAst.ttsVoice || "alloy";
         if ($("astTtsModel") && document.activeElement !== $("astTtsModel")) $("astTtsModel").value = cfgAst.ttsModel || "tts-1";
+        updateSpeechBackendFieldVisibility();
         for (const [inpId, clrId, isSet] of [["astSttApiKey", "astSttApiKeyClear", cfgAst.sttApiKeySet], ["astTtsApiKey", "astTtsApiKeyClear", cfgAst.ttsApiKeySet]]) {
           const inp = $(inpId);
           if (inp && document.activeElement !== inp) {
@@ -4140,6 +4249,20 @@
     btn.addEventListener("click", () => selectCloudProviderUI(btn.dataset.cprov));
   });
   if ($("btnAstCloudModels")) $("btnAstCloudModels").onclick = () => fetchCloudModelsList();
+  if ($("astSttBackend")) $("astSttBackend").addEventListener("change", updateSpeechBackendFieldVisibility);
+  if ($("astTtsBackend")) $("astTtsBackend").addEventListener("change", updateSpeechBackendFieldVisibility);
+  if ($("astSearchBackend")) $("astSearchBackend").addEventListener("change", updateSpeechBackendFieldVisibility);
+  if ($("btnAstSttModels")) $("btnAstSttModels").onclick = () => fetchSpeechModelsList("stt");
+  if ($("btnAstTtsModels")) $("btnAstTtsModels").onclick = () => fetchSpeechModelsList("tts");
+  if ($("btnAstSttCheck")) $("btnAstSttCheck").onclick = () => checkSpeechEndpoint("stt");
+  if ($("btnAstTtsCheck")) $("btnAstTtsCheck").onclick = () => checkSpeechEndpoint("tts");
+  if ($("btnAstTtsPreview")) $("btnAstTtsPreview").onclick = () => previewCustomTts();
+  if ($("astTtsUrl")) $("astTtsUrl").addEventListener("change", () => {
+    if ($("astTtsCustomFields") && !$("astTtsCustomFields").hidden && $("astTtsUrl").value.trim()) fetchSpeechModelsList("tts", true);
+  });
+  if ($("astSttUrl")) $("astSttUrl").addEventListener("change", () => {
+    if ($("astSttCustomFields") && !$("astSttCustomFields").hidden && $("astSttUrl").value.trim()) fetchSpeechModelsList("stt", true);
+  });
   if ($("btnAstCloudAddPreset")) $("btnAstCloudAddPreset").onclick = () => addCustomCloudPreset();
   $("astCloudSave").onclick = () => saveCloud(false);
   $("astCloudClear").onclick = () => saveCloud(true);
