@@ -1439,6 +1439,8 @@
       ast.pcModel = $("astPcModel").value.trim();
       ast.pcToolsEnabled = $("astPcToolsEnabled")?.checked === true;
       ast.statusVoiceoversEnabled = $("astStatusVoiceoversEnabled")?.checked === true;
+      ast.searchBackend = $("astSearchBackend")?.value === "searxng" ? "searxng" : "auto";
+      ast.searxngUrl = $("astSearxngUrl")?.value.trim() || "";
       if ($("astPcApiKeyClear")?.checked) ast.pcApiKey = null;
       else if ($("astPcApiKey")?.value.trim()) ast.pcApiKey = $("astPcApiKey").value.trim();
       ast.sttBackend = $("astSttBackend")?.value === "custom" ? "custom" : "stock";
@@ -2896,6 +2898,8 @@
       if (populateInputs || (!saveTimer && !configPushInFlight && !dirtySections.size && !switchingListener)) {
         syncProfiles(c);
         syncCloud(c);
+        if ($("astSearchBackend")) $("astSearchBackend").value = c.searchBackend === "searxng" ? "searxng" : "auto";
+        if ($("astSearxngUrl") && (document.activeElement?.id !== "astSearxngUrl" || populateInputs)) $("astSearxngUrl").value = c.searxngUrl || "";
         if (populateInputs || !["astPcAddress", "astPcModel", "astPcToolsEnabled", "astPcApiKey", "astOauthProxy"].includes(document.activeElement?.id)) {
           if (canSyncAssistantChoice()) syncAssistantChoice(c);
           const effRouting = assistantSelection().routing;

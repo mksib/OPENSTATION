@@ -284,6 +284,8 @@ void DaemonConfig::sanitize_and_validate() {
     norm_action(input.remote_play_double, "next", true, false);
 
     if (!is_one_of(assistant.routing, {"live", "pc", "cloud", "chatgpt_oauth"})) assistant.routing = "live";
+    if (!is_one_of(assistant.search_backend, {"auto", "searxng"})) assistant.search_backend = "auto";
+    utf8_truncate(assistant.searxng_url, 512);
     utf8_truncate(assistant.pc_address, 512);
     if (!assistant.pc_api_key.empty() && !pc::header_safe_key(assistant.pc_api_key)) assistant.pc_api_key.clear();
     utf8_truncate(assistant.pc_model, 128);
@@ -805,6 +807,8 @@ json::Value DaemonConfig::to_json() const {
     ast["pcModel"] = Value::make_str(assistant.pc_model);
     ast["pcToolsEnabled"] = Value::make_bool(assistant.pc_tools_enabled);
     ast["statusVoiceoversEnabled"] = Value::make_bool(assistant.status_voiceovers_enabled);
+    ast["searchBackend"] = Value::make_str(assistant.search_backend);
+    ast["searxngUrl"] = Value::make_str(assistant.searxng_url);
     ast["pcApiKey"] = Value::make_str("");
     ast["pcApiKeySet"] = Value::make_bool(!assistant.pc_api_key.empty());
     ast["sttBackend"] = Value::make_str(assistant.stt_backend);
@@ -1196,6 +1200,8 @@ void DaemonConfig::from_json(const json::Value& v) {
         if (auto* x = ast->get("pcModel"); x && x->is_str()) assistant.pc_model = x->as_str();
         if (auto* x = ast->get("pcToolsEnabled"); x && x->is_bool()) assistant.pc_tools_enabled = x->as_bool();
         if (auto* x = ast->get("statusVoiceoversEnabled"); x && x->is_bool()) assistant.status_voiceovers_enabled = x->as_bool();
+        if (auto* x = ast->get("searchBackend"); x && x->is_str()) assistant.search_backend = x->as_str();
+        if (auto* x = ast->get("searxngUrl"); x && x->is_str()) assistant.searxng_url = x->as_str();
         if (auto* x = ast->get("sttBackend"); x && x->is_str()) assistant.stt_backend = x->as_str();
         if (auto* x = ast->get("ttsBackend"); x && x->is_str()) assistant.tts_backend = x->as_str();
         auto apply_speech_key = [&](const char* key_name, const char* clear_name, std::string& key_ref) {

@@ -111,6 +111,7 @@ if(ANDROID OR OPENSTATION_PLATFORM_MIDI)
         src/net/tidal_music.cpp
         src/net/web_tools.cpp
         src/net/grounded_search.cpp
+        src/net/searxng_search.cpp
         src/zigbee/zigbee_manager.cpp
         src/ota/ota_manager.cpp
         src/plugins/plugin_manager.cpp
@@ -425,6 +426,8 @@ if(OPENSTATION_BUILD_TESTS)
     openstation_add_test(pc_transport_test tests/pc_transport_test.cpp src/config.cpp)
     target_link_libraries(pc_transport_test PRIVATE Threads::Threads)
     openstation_add_test(status_cues_test tests/status_cues_test.cpp src/config.cpp)
+    openstation_add_test(searxng_search_test tests/searxng_search_test.cpp src/net/searxng_search.cpp src/config.cpp)
+    target_link_libraries(searxng_search_test PRIVATE Threads::Threads)
     target_link_libraries(status_cues_test PRIVATE Threads::Threads)
     openstation_add_test(custom_speech_test tests/custom_speech_test.cpp
         src/assistant/custom_speech.cpp
