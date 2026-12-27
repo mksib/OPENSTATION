@@ -474,6 +474,81 @@ int main() {
         assert(wb.get("text") && wb.get("text")->as_str() == "Привет");
     }
 
+    // 10. RIFF parser handles non-44-byte headers (odd JUNK chunk + fmt + data + trailing LIST), rejects bad fmt/trunc.
+    {
+        auto w16 = [](std::string& s, uint16_t v) { s.push_back(static_cast<char>(v & 0xFF)); s.push_back(static_cast<char>(v >> 8)); };
+        auto w32 = [&](std::string& s, uint32_t v) { w16(s, v & 0xFFFF); w16(s, v >> 16); };
+        std::vector<int16_t> samples = {100, -200, 3000, -32768, 32767, 42};
+        std::string data;
+        for (int16_t v : samples) w16(data, static_cast<uint16_t>(v));
+        std::string fmt;
+        w16(fmt, 1); w16(fmt, 1); w32(fmt, 24000); w32(fmt, 48000); w16(fmt, 2); w16(fmt, 16);
+        std::string body;
+        body += "JUNK"; w32(body, 3); body.append("abc\0", 4); // odd size 3 + 1 pad byte
+        body += "fmt "; w32(body, static_cast<uint32_t>(fmt.size())); body += fmt;
+        body += "data"; w32(body, static_cast<uint32_t>(data.size())); body += data;
+        body += "LIST"; w32(body, 4); body += "INFO";
+        std::string wav = "RIFF"; w32(wav, static_cast<uint32_t>(4 + body.size())); wav += "WAVE" + body;
+        std::vector<int16_t> out;
+        int sr = 0;
+        assert(extract_wav_pcm16(wav, out, sr));
+        assert(out == samples && sr == 24000);
+        std::string bad_ch = wav;
+        const auto fmt_pos = bad_ch.find("fmt ");
+        bad_ch[fmt_pos + 10] = 2; // channels = 2 -> rejected
+        assert(!extract_wav_pcm16(bad_ch, out, sr));
+        assert(!extract_wav_pcm16(wav.substr(0, wav.size() - 20), out, sr)); // truncated data -> rejected
+    }
+
+    // 11. Buffered Fish fetch decodes chunked HTTP body via buffered path and reports raw wire bytes.
+    {
+        std::vector<int16_t> src(2400);
+        for (size_t i = 0; i < src.size(); ++i) src[i] = static_cast<int16_t>(static_cast<int>(i) * 3 - 3000);
+        const std::string raw(reinterpret_cast<const char*>(src.data()), src.size() * 2);
+        std::string seen_req;
+        TcpOnce srv([&](int fd) {
+            std::string hdr = read_headers(fd);
+            size_t want_body = 0;
+            auto cl_pos = hdr.find("Content-Length:");
+            if (cl_pos != std::string::npos) want_body = std::stoul(hdr.substr(cl_pos + 15));
+            std::string all = hdr;
+            const auto he = all.find("\r\n\r\n");
+            size_t have_body = (he == std::string::npos) ? 0 : (all.size() - (he + 4));
+            while (have_body < want_body) {
+                char b[1024];
+                ssize_t n = ::recv(fd, b, sizeof(b), 0);
+                if (n <= 0) break;
+                all.append(b, static_cast<size_t>(n));
+                have_body += static_cast<size_t>(n);
+            }
+            seen_req = all;
+            std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            auto chunk = [](const std::string& p) {
+                char hx[16]; std::snprintf(hx, sizeof(hx), "%zx", p.size());
+                return std::string(hx) + "\r\n" + p + "\r\n";
+            };
+            resp += chunk(raw.substr(0, 3000)) + chunk(raw.substr(3000, 1701)) + chunk(raw.substr(4701)) + "0\r\n\r\n";
+            send_all(fd, resp);
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1/tts";
+        cfg.tts_api_key = "fish_buf_key";
+        cfg.tts_model = "s3-pro";
+        cfg.tts_voice = "refv";
+        std::vector<int16_t> pcm;
+        int sr = 0;
+        std::string diag;
+        if (!fetch_fish_tts_buffer(cfg, "Проверка", true, "pcm", nullptr, pcm, sr, diag, 5000, 8000)) {
+            std::cerr << "DIAG11_FAIL: " << diag << "\n";
+            return 1;
+        }
+        assert(pcm == src && sr == 24000);
+        assert(diag.find("te=chunked") != std::string::npos);
+        assert(diag.find("ok=1") != std::string::npos && diag.find("trunc=0") != std::string::npos);
+        assert(diag.find("wire=") != std::string::npos);
+        assert(seen_req.find("Content-Type: application/msgpack\r\n") != std::string::npos);
+    }
+
     std::cout << "custom_speech_test OK\n";
     return 0;
 }

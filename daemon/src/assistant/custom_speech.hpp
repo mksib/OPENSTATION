@@ -61,6 +61,17 @@ private:
 // Validates headers before playback, decodes HTTP chunked incrementally when opt-in,
 // carries odd byte boundaries between callbacks, rejects empty/truncated PCM and non-PCM bodies.
 // on_pcm returning false aborts the transfer immediately. 45 s inter-chunk idle, 120 s segment cap (configurable).
+// Parse RIFF/WAVE PCM16 mono by walking chunks (fmt + data, odd-size padding, trailing chunks) — never assume 44-byte header.
+bool extract_wav_pcm16(const std::string& wav, std::vector<int16_t>& pcm_out, int& sample_rate_out);
+
+// Fish-specific buffered HTTP fetch (no streaming sink): uses full buffered body/chunk decode like OTA downloads.
+// format: "pcm" or "wav". Fills diag with sanitized framing/byte counters on both success and failure (no secrets).
+bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,
+                           bool use_msgpack, const std::string& format,
+                           std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
+                           int& sample_rate_out, std::string& diag,
+                           int idle_ms = 20000, int total_ms = 30000);
+
 bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
                     std::atomic<bool>* abort_req,
                     const std::function<bool(const std::vector<int16_t>&, bool)>& on_pcm,

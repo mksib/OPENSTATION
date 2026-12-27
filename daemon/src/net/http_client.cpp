@@ -812,6 +812,9 @@ HttpClientResponse perform_single(const HttpClientRequest& req) {
         if (!chunk_decoder.feed(data, len, sink_fn, chunk_sink_bytes)) chunk_sink_failed = true;
         (void)before;
     };
+    size_t wire_bytes = body_raw.size();
+    int last_io_rc = 0;
+    const auto body_t0 = std::chrono::steady_clock::now();
     if (stream_chunked_body && !body_raw.empty()) {
         std::string initial = std::move(body_raw);
         body_raw.clear();
@@ -894,6 +897,7 @@ HttpClientResponse perform_single(const HttpClientRequest& req) {
             int rerr = 0;
             int n = read_some(buf, sizeof(buf), rerr);
             if (n > 0) {
+                wire_bytes += static_cast<size_t>(n);
                 if (stream_chunked_body) {
                     feed_chunks(reinterpret_cast<const char*>(buf), static_cast<size_t>(n));
                     if (chunk_sink_failed) { io_incomplete = true; break; }
@@ -920,19 +924,25 @@ HttpClientResponse perform_single(const HttpClientRequest& req) {
                 }
                 continue;
             }
-            if (n == -2) break;
+            if (n == -2) { last_io_rc = -2; break; }
             if (n == 0) {
                 body_timed_out = true;
+                last_io_rc = 0;
                 break;
             }
             // EOF-delimited HTTP body (no Content-Length, not chunked): connection close terminates body
             // even when peer/proxy omits TLS close_notify (common on TTS streams). Framed bodies stay strict.
+            last_io_rc = rerr;
             if (content_len < 0 && !is_chunked) break;
             io_incomplete = true;
             break;
         }
     }
 
+    resp.raw_body_bytes = wire_bytes;
+    resp.last_io_rc = last_io_rc;
+    resp.body_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - body_t0).count();
     cleanup();
 
     if (no_body) {

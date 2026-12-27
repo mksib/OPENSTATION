@@ -48,6 +48,9 @@ struct HttpClientResponse {
     bool truncated = false;
     bool headers_rejected = false;
     std::string error;
+    size_t raw_body_bytes = 0; // Raw body bytes received from socket (incl. with headers, before chunk decoding)
+    int last_io_rc = 0;        // 0 on timeout; last non-positive read_some code/error on read failure
+    long long body_ms = 0;     // Elapsed ms in body receive loop
 };
 
 HttpClientResponse http_perform(const HttpClientRequest& req);

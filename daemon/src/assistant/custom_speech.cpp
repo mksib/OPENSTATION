@@ -205,6 +205,133 @@ void CustomWsStt::worker_loop(speech::WsSttUrl u, std::string key) {
     }
 }
 
+bool extract_wav_pcm16(const std::string& wav, std::vector<int16_t>& pcm_out, int& sample_rate_out) {
+    pcm_out.clear();
+    sample_rate_out = 0;
+    if (wav.size() < 12 || wav.compare(0, 4, "RIFF") != 0 || wav.compare(8, 4, "WAVE") != 0) return false;
+    auto rd32 = [&](size_t off) -> uint32_t {
+        return static_cast<uint32_t>(static_cast<uint8_t>(wav[off])) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(wav[off + 1])) << 8) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(wav[off + 2])) << 16) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(wav[off + 3])) << 24);
+    };
+    auto rd16 = [&](size_t off) -> uint16_t {
+        return static_cast<uint16_t>(static_cast<uint8_t>(wav[off]) |
+                                     (static_cast<uint16_t>(static_cast<uint8_t>(wav[off + 1])) << 8));
+    };
+    bool have_fmt = false, have_data = false;
+    uint16_t fmt_tag = 0, channels = 0, bits = 0;
+    uint32_t sr = 0;
+    size_t pos = 12, data_off = 0, data_len = 0;
+    while (pos + 8 <= wav.size()) {
+        const std::string id = wav.substr(pos, 4);
+        const uint32_t csz = rd32(pos + 4);
+        const size_t body = pos + 8;
+        if (csz > wav.size() - body) return false; // declared chunk exceeds file -> malformed/truncated
+        if (id == "fmt ") {
+            if (csz < 16) return false;
+            fmt_tag = rd16(body);
+            channels = rd16(body + 2);
+            sr = rd32(body + 4);
+            bits = rd16(body + 14);
+            have_fmt = true;
+        } else if (id == "data") {
+            data_off = body;
+            data_len = csz;
+            have_data = true;
+            break; // take first data chunk; trailing metadata chunks ignored
+        }
+        pos = body + static_cast<size_t>(csz) + (csz & 1u);
+    }
+    if (!have_fmt || !have_data || fmt_tag != 1 || channels != 1 || bits != 16 || sr == 0 || (data_len % 2) != 0)
+        return false;
+    pcm_out.resize(data_len / 2);
+    for (size_t i = 0; i < pcm_out.size(); ++i)
+        pcm_out[i] = static_cast<int16_t>(static_cast<uint16_t>(
+            static_cast<uint8_t>(wav[data_off + 2 * i]) |
+            (static_cast<uint16_t>(static_cast<uint8_t>(wav[data_off + 2 * i + 1])) << 8)));
+    sample_rate_out = static_cast<int>(sr);
+    return !pcm_out.empty();
+}
+
+bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,
+                           bool use_msgpack, const std::string& format,
+                           std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
+                           int& sample_rate_out, std::string& diag,
+                           int idle_ms, int total_ms) {
+    pcm_out.clear();
+    sample_rate_out = 0;
+    diag.clear();
+    speech::HttpBaseUrl u;
+    std::string uerr;
+    if (!speech::validate_http_base(cfg.tts_url, u, uerr) || !u.fish_tts) {
+        diag = "bad fish url: " + uerr;
+        return false;
+    }
+    std::string body;
+    std::string ctype;
+    if (use_msgpack) {
+        body = speech::pack_fish_tts_msgpack(segment, cfg.tts_voice, 24000);
+        ctype = "application/msgpack";
+    } else {
+        json::Value jb = speech::make_tts_request_body(segment, cfg.tts_model, cfg.tts_voice, true, 24000);
+        if (format == "wav") { jb.obj_val.erase("sample_rate"); jb["format"] = json::Value::make_str("wav"); }
+        body = jb.dump(-1);
+        ctype = "application/json";
+    }
+    HttpClientRequest req;
+    req.method = "POST";
+    req.url = u.tts_endpoint();
+    req.headers["Content-Type"] = ctype;
+    req.headers["Accept"] = "*/*";
+    req.headers["model"] = cfg.tts_model.empty() ? "s3-pro" : cfg.tts_model;
+    if (!cfg.tts_api_key.empty()) req.headers["Authorization"] = "Bearer " + cfg.tts_api_key;
+    req.body = std::move(body);
+    req.verify_tls = true;
+    req.max_redirects = 0;
+    req.timeout_ms = total_ms;
+    req.idle_timeout_ms = idle_ms;
+    req.max_body_bytes = 32 * 1024 * 1024;
+    req.abort_req = abort_req;
+    // Buffered path: stream_chunked=false, on_body_chunk empty -> full decode_chunked + complete framing check.
+    const auto resp = http_perform(req);
+
+    std::string ct, te, cl, ce, conn;
+    for (const auto& kv : resp.headers) {
+        if (kv.first == "content-type") ct = kv.second;
+        else if (kv.first == "transfer-encoding") te = kv.second;
+        else if (kv.first == "content-length") cl = kv.second;
+        else if (kv.first == "content-encoding") ce = kv.second;
+        else if (kv.first == "connection") conn = kv.second;
+    }
+    bool parsed_ok = false;
+    if (resp.status_code == 200 && resp.ok && !resp.truncated) {
+        if (format == "wav" || resp.body.rfind("RIFF", 0) == 0) {
+            parsed_ok = extract_wav_pcm16(resp.body, pcm_out, sample_rate_out);
+        } else if (speech::tts_pcm_headers_ok(resp.status_code, ct, ce) &&
+                   !resp.body.empty() && (resp.body.size() % 2) == 0) {
+            sample_rate_out = 24000;
+            pcm_out.resize(resp.body.size() / 2);
+            for (size_t i = 0; i < pcm_out.size(); ++i) {
+                pcm_out[i] = static_cast<int16_t>(static_cast<uint16_t>(
+                    static_cast<uint8_t>(resp.body[2 * i]) |
+                    (static_cast<uint16_t>(static_cast<uint8_t>(resp.body[2 * i + 1])) << 8)));
+            }
+            parsed_ok = true;
+        }
+    }
+    auto nz = [](const std::string& s) { return s.empty() ? std::string("-") : s; };
+    diag = "ct=" + nz(ct) + " te=" + nz(te) + " cl=" + nz(cl) + " ce=" + nz(ce) +
+           " conn=" + nz(conn) + " wire=" + std::to_string(resp.raw_body_bytes) +
+           " body=" + std::to_string(resp.body.size()) + " samples=" + std::to_string(pcm_out.size()) +
+           " sr=" + std::to_string(sample_rate_out) + " ms=" + std::to_string(resp.body_ms) +
+           " ok=" + (resp.ok ? "1" : "0") + " trunc=" + (resp.truncated ? "1" : "0") +
+           " rc=" + std::to_string(resp.last_io_rc) + " st=" + std::to_string(resp.status_code) +
+           (resp.error.empty() ? "" : (" err=" + resp.error));
+    if (!parsed_ok) pcm_out.clear();
+    return parsed_ok;
+}
+
 bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
                     std::atomic<bool>* abort_req,
                     const std::function<bool(const std::vector<int16_t>&, bool)>& on_pcm,
@@ -214,6 +341,34 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
     if (!cfg.tts_api_key.empty() && !speech::valid_api_key(cfg.tts_api_key)) {
         err = "invalid tts api key";
         return false;
+    }
+    // Fish: use buffered complete-framing HTTP fetch (same transport class as 18 MB OTA downloads).
+    if (u.fish_tts) {
+        std::vector<int16_t> pcm;
+        int sr = 0;
+        std::string d1, d2;
+        bool ok = fetch_fish_tts_buffer(cfg, segment, true, "pcm", abort_req, pcm, sr, d1,
+                                        speech::kFishTtsIdleTimeoutMs, timeout_ms);
+        if (!ok || sr != 24000 || pcm.empty()) {
+            pcm.clear();
+            const bool ok2 = fetch_fish_tts_buffer(cfg, segment, false, "pcm", abort_req, pcm, sr, d2, 20000, 30000);
+            if (!ok2 || sr != 24000 || pcm.empty()) {
+                err = "tts fish buffered failed [mpk: " + d1 + " | json: " + d2 + "]";
+                return false;
+            }
+        }
+        size_t off = 0;
+        while (off < pcm.size()) {
+            if (abort_req && abort_req->load()) { err = "tts aborted"; return false; }
+            const size_t n = std::min<size_t>(4800, pcm.size() - off);
+            if (!on_pcm(std::vector<int16_t>(pcm.begin() + static_cast<long>(off), pcm.begin() + static_cast<long>(off + n)),
+                        off + n == pcm.size())) {
+                err = "tts playback enqueue failed";
+                return false;
+            }
+            off += n;
+        }
+        return true;
     }
     // Official Fish SDK sends MessagePack + Accept: */* (JSON stream stalled mid-body on real Fish endpoints).
     // ElevenLabs uses JSON + xi-api-key + /text-to-speech/{voice_id}/stream?output_format=pcm_24000.
