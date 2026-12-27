@@ -210,6 +210,8 @@ int main() {
     check_patch(R"({"sttModel":"large-v3"})", true);
     check_patch(R"({"sttModel":""})", false);
 
+    assert(speech::kTtsIdleTimeoutMs == 45000);
+
     ::unlink(c.path.c_str());
     std::cout << "speech_adapters_test OK\n";
     return 0;

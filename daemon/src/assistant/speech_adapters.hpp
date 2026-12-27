@@ -404,6 +404,9 @@ inline bool custom_speech_route_allowed(const std::string& routing, bool service
     return routing == "pc" || routing == "cloud";
 }
 
+// Custom TTS stream timing: generous inter-chunk idle for cloud GPU synthesis pauses (e.g. Fish s3-pro).
+constexpr int kTtsIdleTimeoutMs = 45000;
+
 // Fish Audio model header values (docs.fish.audio OpenAPI model enum; Fish has no /v1/models endpoint).
 inline std::vector<std::string> fish_tts_models() {
     return {"s3-pro", "s2.1-pro", "s2.1-pro-free", "s2-pro", "s1", "drama-3"};

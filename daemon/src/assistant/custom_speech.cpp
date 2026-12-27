@@ -227,8 +227,8 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
     req.body = body.dump(-1);
     req.verify_tls = true;
     req.max_redirects = 0;
-    req.timeout_ms = timeout_ms;  // default 45 s segment cap
-    req.idle_timeout_ms = 15000;  // 15 s first-body-chunk / inter-read idle deadline (s3-pro synthesis pauses exceed 5 s)
+    req.timeout_ms = timeout_ms;  // total segment cap (default 120 s; session abort still cancels immediately)
+    req.idle_timeout_ms = speech::kTtsIdleTimeoutMs;  // 45 s between received body bytes (Fish s3-pro synthesis gaps)
     req.stream_chunked = true;
     req.max_body_bytes = 8 * 1024 * 1024;
 
@@ -238,6 +238,7 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
     bool has_tail = false;
     uint8_t tail_byte = 0;
     size_t total_samples = 0;
+    size_t total_bytes = 0;
     bool aborted_sink = false;
 
     req.abort_req = abort_req;
@@ -253,6 +254,7 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
     };
     req.on_body_chunk = [&](const char* data, size_t len) -> bool {
         if (abort_req && abort_req->load()) { aborted_sink = true; return false; }
+        total_bytes += len;
         const auto* b = reinterpret_cast<const uint8_t*>(data);
         for (size_t i = 0; i < len; ++i) {
             if (has_tail) {
@@ -285,6 +287,7 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
         err = "tts invalid or truncated pcm: http=" + std::to_string(resp.status_code) +
               " ok=" + (resp.ok ? "1" : "0") + " trunc=" + (resp.truncated ? "1" : "0") +
               " samples=" + std::to_string(total_samples) + " odd=" + (has_tail ? "1" : "0") +
+              " bytes=" + std::to_string(total_bytes) +
               (resp.error.empty() ? "" : (" (" + resp.error + ")"));
         return false;
     }

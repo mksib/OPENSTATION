@@ -60,10 +60,10 @@ private:
 // Streams HTTP(S) PCM16 mono 24 kHz via on_pcm(samples, end_of_input) in bounded blocks (~200 ms).
 // Validates headers before playback, decodes HTTP chunked incrementally when opt-in,
 // carries odd byte boundaries between callbacks, rejects empty/truncated PCM and non-PCM bodies.
-// on_pcm returning false aborts the transfer immediately. 5 s first-byte/idle, 45 s segment cap (configurable).
+// on_pcm returning false aborts the transfer immediately. 45 s inter-chunk idle, 120 s segment cap (configurable).
 bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
                     std::atomic<bool>* abort_req,
                     const std::function<bool(const std::vector<int16_t>&, bool)>& on_pcm,
-                    std::string& err, int timeout_ms = 45000);
+                    std::string& err, int timeout_ms = 120000);
 
 } // namespace openstation

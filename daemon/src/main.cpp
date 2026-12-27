@@ -147,7 +147,7 @@
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "2.0.43-test_2";
+constexpr const char* kFirmwareVersion = "2.0.43-test_3";
 constexpr const char* kBtExplicitOffPath = "/data/local/openstation/.bt_explicit_off";
 constexpr const char* kPostOtaWizardPath = "/data/local/openstation/post_ota_wizard.ver";
 constexpr const char* kLastBootedFwPath = "/data/local/openstation/.last_booted_fw_ver";
@@ -11366,7 +11366,7 @@ fi
                         [&](const std::vector<int16_t>& pcm, bool) -> bool {
                             samples += pcm.size();
                             return true;
-                        }, tts_err, 45000);
+                        }, tts_err, 90000);
                     if (!ok || samples == 0) {
                         return err_json("TTS проверка не прошла: " + (tts_err.empty() ? "пустой ответ" : tts_err), 502);
                     }
@@ -11394,7 +11394,7 @@ fi
                         if (pcm_all.size() + pcm.size() > 60 * 24000) { stop_flag = true; return false; }
                         pcm_all.insert(pcm_all.end(), pcm.begin(), pcm.end());
                         return true;
-                    }, tts_err, 45000);
+                    }, tts_err, 120000);
                 if (!ok || pcm_all.empty()) {
                     return err_json("Предпрослушка TTS не удалась: " + (tts_err.empty() ? "пустой ответ" : tts_err), 502);
                 }
