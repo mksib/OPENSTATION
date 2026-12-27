@@ -11412,12 +11412,16 @@ fi
                     speech::HttpBaseUrl chk_hu;
                     std::string chk_uerr;
                     const bool chk_fish = speech::validate_http_base(probe_cfg.tts_url, chk_hu, chk_uerr) && chk_hu.fish_tts;
-                    const bool ok = openstation::stream_tts_pcm(
-                        probe_cfg, "Проверка", &stop_flag,
-                        [&](const std::vector<int16_t>& pcm, bool) -> bool {
-                            samples += pcm.size();
-                            return true;
-                        }, tts_err, chk_fish ? 60000 : 180000);
+                    std::vector<int16_t> fish_pcm;
+                    const bool ok = chk_fish
+                        ? openstation::fetch_fish_tts_ws_buffer(probe_cfg, "Проверка", &stop_flag,
+                            fish_pcm, tts_err, 60000, 60 * 24000)
+                        : openstation::stream_tts_pcm(probe_cfg, "Проверка", &stop_flag,
+                            [&](const std::vector<int16_t>& pcm, bool) -> bool {
+                                samples += pcm.size();
+                                return true;
+                            }, tts_err, 180000);
+                    if (chk_fish) samples = fish_pcm.size();
                     if (!ok || samples == 0) {
                         const std::string full_err = "TTS проверка не прошла [v2.0.43-test_7]: " +
                             (tts_err.empty() ? "пустой ответ" : tts_err);
@@ -11441,13 +11445,20 @@ fi
                 pcm_all.reserve(240000);
                 std::atomic<bool> stop_flag{false};
                 std::string tts_err;
-                const bool ok = openstation::stream_tts_pcm(
-                    probe_cfg, "Привет, голосовая модель готова к работе", &stop_flag,
-                    [&](const std::vector<int16_t>& pcm, bool) -> bool {
-                        if (pcm_all.size() + pcm.size() > 60 * 24000) { stop_flag = true; return false; }
-                        pcm_all.insert(pcm_all.end(), pcm.begin(), pcm.end());
-                        return true;
-                    }, tts_err, 180000);
+                speech::HttpBaseUrl pv_hu;
+                std::string pv_uerr;
+                const bool pv_fish = speech::validate_http_base(probe_cfg.tts_url, pv_hu, pv_uerr) && pv_hu.fish_tts;
+                std::vector<int16_t> fish_pcm;
+                const bool ok = pv_fish
+                    ? openstation::fetch_fish_tts_ws_buffer(probe_cfg, "Привет, голосовая модель готова к работе",
+                        &stop_flag, fish_pcm, tts_err, 180000, 60 * 24000)
+                    : openstation::stream_tts_pcm(probe_cfg, "Привет, голосовая модель готова к работе", &stop_flag,
+                        [&](const std::vector<int16_t>& pcm, bool) -> bool {
+                            if (pcm_all.size() + pcm.size() > 60 * 24000) { stop_flag = true; return false; }
+                            pcm_all.insert(pcm_all.end(), pcm.begin(), pcm.end());
+                            return true;
+                        }, tts_err, 180000);
+                if (pv_fish) pcm_all = std::move(fish_pcm);
                 if (!ok || pcm_all.empty()) {
                     return err_json("Предпрослушка TTS не удалась: " + (tts_err.empty() ? "пустой ответ" : tts_err), 502);
                 }

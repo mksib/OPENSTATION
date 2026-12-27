@@ -754,6 +754,58 @@ int main() {
         assert(wb.get("reference_id") && wb.get("reference_id")->as_str() == "refv");
     }
 
+    // Buffered Fish WS synthesis: complete short text only; discard partial PCM on every failure mode.
+    {
+        using namespace openstation::speech::fish_live;
+        const std::string mp3(reinterpret_cast<const char*>(fish_mp3_fixture::kMono24k), fish_mp3_fixture::kMono24kSize);
+        const std::string key = "WS_CANARY_NEVER_LEAK";
+        const auto audio = [](const std::string& b) {
+            std::string f = "\x82\xa5" "event\xa5" "audio\xa5" "audio\xc5";
+            openstation::speech::mp_detail::put_u16be(f, static_cast<uint16_t>(b.size()));
+            return f + b;
+        };
+        auto mkcfg = [](int port, const std::string& k) {
+            AssistantConfig c; c.tts_backend = "custom"; c.tts_url = "http://127.0.0.1:" + std::to_string(port) + "/v1/tts";
+            c.tts_api_key = k; c.tts_model = "s3-pro"; c.tts_voice = "voice"; return c;
+        };
+        TcpOnce good([&](int fd) {
+            const auto req = read_headers(fd); ws_upgrade(fd, req);
+            uint8_t op; std::string p;
+            assert(ws_read_client_frame(fd, op, p) && p == start("voice"));
+            assert(ws_read_client_frame(fd, op, p) && p == event("text", "Проверка"));
+            assert(ws_read_client_frame(fd, op, p) && p == event("stop"));
+            ws_send_frame(fd, 0x02, audio(mp3));
+            ws_send_frame(fd, 0x02, "\x82\xa5" "event\xa6" "finish\xa6" "reason\xa4" "stop");
+        });
+        std::vector<int16_t> pcm; std::string err;
+        assert(fetch_fish_tts_ws_buffer(mkcfg(good.port, key), "Проверка", nullptr, pcm, err, 5000, 1440000));
+        assert(!pcm.empty() && err.empty()); good.th.join();
+        const char* want[] = {"http=401", "server error", "closed before finish", "timeout", "cancel"};
+        for (int mode = 0; mode < 5; ++mode) {
+            std::atomic<bool> abort{false};
+            TcpOnce srv([&](int fd) {
+                const auto req = read_headers(fd);
+                if (mode == 0) { send_all(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"); return; }
+                ws_upgrade(fd, req);
+                uint8_t op; std::string p;
+                for (int i = 0; i < 3; ++i) if (!ws_read_client_frame(fd, op, p)) return;
+                if (mode == 1 || mode == 2) {
+                    ws_send_frame(fd, 0x02, audio(mp3.substr(0, mp3.size() / 2)));
+                    if (mode == 2) return;
+                    ws_send_frame(fd, 0x02, "\x82\xa5" "event\xa6" "finish\xa6" "reason\xa5" "error");
+                }
+                while (ws_read_client_frame(fd, op, p)) {}
+            });
+            std::thread ab; if (mode == 4) ab = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(60)); abort = true; });
+            const auto t0 = std::chrono::steady_clock::now(); pcm.assign(5, 1); err.clear();
+            const bool ok = fetch_fish_tts_ws_buffer(mkcfg(srv.port, key), "Проверка", &abort, pcm, err, mode == 3 ? 250 : 5000);
+            if (ab.joinable()) ab.join();
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            assert(!ok && pcm.empty() && ms < 3000 && err.find(want[mode]) != std::string::npos && err.find(key) == std::string::npos);
+            srv.th.join();
+        }
+    }
+
     std::cout << "custom_speech_test OK\n";
     return 0;
 }

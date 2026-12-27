@@ -413,8 +413,9 @@ bool FishMp3Stream::finish() {
 }
 
 FishLiveTts::FishLiveTts(const AssistantConfig& cfg, FishMp3Stream::Sink sink, std::function<bool()> interrupted,
-                         std::function<void()> on_failure)
-    : cfg_(cfg), sink_(std::move(sink)), interrupted_(std::move(interrupted)), on_failure_(std::move(on_failure)) {}
+                         std::function<void()> on_failure, int total_ms)
+    : cfg_(cfg), sink_(std::move(sink)), interrupted_(std::move(interrupted)), on_failure_(std::move(on_failure)),
+      total_ms_(total_ms) {}
 FishLiveTts::~FishLiveTts() { cancel(); }
 
 bool FishLiveTts::supported(const AssistantConfig& cfg) {
@@ -436,10 +437,11 @@ void FishLiveTts::offer(const std::string& answer_so_far) {
     }
     if (!worker_.joinable()) {
         worker_ = std::thread([this] {
-            const char* err = run();
-            ok_ = !err;
-            if (err) {
-                if (!cancelled_ && !interrupted_()) LOGW("FishTts", "live failed: %s", err);
+            err_ = run();
+            ok_ = err_.empty();
+            if (!ok_) {
+                if (!cancelled_ && (!interrupted_ || !interrupted_()))
+                    LOGW("FishTts", "live failed: %s", err_.c_str());
                 if (on_failure_) on_failure_();
             }
             ws_.close();
@@ -447,17 +449,22 @@ void FishLiveTts::offer(const std::string& answer_so_far) {
     }
 }
 
-bool FishLiveTts::finish(const std::string& answer) {
-    if (!worker_.joinable()) return false;
+bool FishLiveTts::finish(const std::string& answer, std::string* err_out) {
+    if (!worker_.joinable()) {
+        err_ = "not started";
+        if (err_out) *err_out = err_;
+        return false;
+    }
     bool matches;
     {
         std::lock_guard<std::mutex> lk(mu_);
         matches = !answer.empty() && speech::trim(text_) == answer;
         done_ = matches;
     }
-    if (!matches) { cancel(); return false; }
-    worker_.join();
-    return ok_;
+    if (!matches) { cancel(); err_ = "text mismatch"; }
+    else worker_.join();
+    if (err_out) *err_out = err_;
+    return matches && ok_;
 }
 
 void FishLiveTts::cancel() {
@@ -466,24 +473,30 @@ void FishLiveTts::cancel() {
     if (worker_.joinable()) worker_.join();
 }
 
-const char* FishLiveTts::run() {
+std::string FishLiveTts::run() {
     using namespace speech::fish_live;
-    const auto interrupted = [&] { return cancelled_ || interrupted_(); };
+    const auto interrupted = [&] { return cancelled_ || (interrupted_ && interrupted_()); };
     speech::HttpBaseUrl u;
     std::string err;
-    if (interrupted() || !speech::validate_http_base(cfg_.tts_url, u, err) || !u.fish_tts) return "not started";
+    if (interrupted()) return "cancelled";
+    if (!speech::validate_http_base(cfg_.tts_url, u, err) || !u.fish_tts) return "invalid fish url";
     std::vector<std::pair<std::string, std::string>> headers;
     if (!cfg_.tts_api_key.empty()) headers.emplace_back("Authorization", "Bearer " + cfg_.tts_api_key);
     if (!cfg_.tts_model.empty()) headers.emplace_back("model", cfg_.tts_model);
     const auto started = now_ms();
-    if (!ws_.connect(u.host, u.port, "/v1/tts/live", "", err, 3000, "", false, headers,
-                     nullptr, false, u.scheme == "https")) return "upgrade";
+    const int64_t budget_ms = std::max(1, total_ms_);
+    WsUpgradeInfo up;
+    if (!ws_.connect(u.host, u.port, "/v1/tts/live", "", err, static_cast<int>(std::min<int64_t>(3000, budget_ms)),
+                     "", false, headers, &up, false, u.scheme == "https")) {
+        if (interrupted()) return "cancelled";
+        return up.status > 0 ? "upgrade http=" + std::to_string(up.status) : "upgrade connect failed";
+    }
     if (interrupted() || !ws_.send_binary(start(cfg_.tts_voice))) return "start";
     FishMp3Stream decoder([&](const auto& pcm, bool end) { return !interrupted() && sink_(pcm, end); });
     size_t sent = 0;
     bool stopped = false;
     int64_t last_progress = now_ms();
-    while (!interrupted() && now_ms() - last_progress < 30000 && now_ms() - started < 120000) {
+    while (!interrupted() && now_ms() - last_progress < 30000 && now_ms() - started < budget_ms) {
         if (!stopped) {
             std::string chunk;
             bool done, sentence;
@@ -517,19 +530,58 @@ const char* FishLiveTts::run() {
         std::string_view audio;
         switch (parse(frame.payload, audio)) {
             case Kind::Audio:
-                if (!decoder.push(audio)) return "invalid MP3 or playback stopped";
+                if (!decoder.push(audio)) return interrupted() ? "cancelled" : "invalid MP3 or playback stopped";
                 if (!audio.empty()) last_progress = now_ms();
                 break;
             case Kind::Finished:
                 if (!stopped || !decoder.finish()) return "incomplete audio";
                 ws_.send_close();
-                return nullptr;
+                return {};
             case Kind::Error: return "server error";
             case Kind::Invalid: return "malformed message";
             case Kind::Ignore: break;
         }
     }
-    return interrupted() ? "cancelled" : "timeout";
+    return interrupted() ? "cancelled" : (now_ms() - started >= budget_ms ? "total timeout" : "idle timeout");
+}
+
+bool fetch_fish_tts_ws_buffer(const AssistantConfig& cfg, const std::string& segment,
+                              std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
+                              std::string& err, int timeout_ms, size_t max_samples) {
+    pcm_out.clear();
+    err.clear();
+    speech::HttpBaseUrl u;
+    std::string uerr;
+    if (!speech::validate_http_base(cfg.tts_url, u, uerr) || !u.fish_tts) {
+        err = "bad fish url: " + uerr;
+        return false;
+    }
+    if (!cfg.tts_api_key.empty() && !speech::valid_api_key(cfg.tts_api_key)) {
+        err = "invalid tts api key";
+        return false;
+    }
+    const std::string text = speech::trim(segment);
+    if (text.empty()) { err = "empty text"; return false; }
+    std::vector<int16_t> collected;
+    bool overflow = false, sealed = false;
+    FishLiveTts fish(cfg, [&](const std::vector<int16_t>& p, bool end) {
+        if (collected.size() + p.size() > max_samples) { overflow = true; return false; }
+        collected.insert(collected.end(), p.begin(), p.end());
+        if (end) sealed = true;
+        return true;
+    }, [&] { return abort_req && abort_req->load(); }, {}, timeout_ms);
+    fish.offer(text);
+    std::string detail;
+    const bool ok = fish.finish(text, &detail);
+    if (!ok || overflow || !sealed || collected.empty() || (abort_req && abort_req->load())) {
+        err = overflow ? "fish ws pcm limit exceeded" :
+              (abort_req && abort_req->load()) ? "fish ws cancelled" :
+              !detail.empty() ? "fish ws " + detail :
+              !sealed ? "fish ws incomplete audio" : "fish ws empty audio";
+        return false;
+    }
+    pcm_out = std::move(collected);
+    return true;
 }
 
 bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,

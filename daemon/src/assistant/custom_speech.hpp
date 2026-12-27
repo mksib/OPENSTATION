@@ -87,20 +87,21 @@ private:
 class FishLiveTts {
 public:
     FishLiveTts(const AssistantConfig& cfg, FishMp3Stream::Sink sink, std::function<bool()> interrupted,
-                std::function<void()> on_failure = {});
+                std::function<void()> on_failure = {}, int total_ms = 120000);
     ~FishLiveTts();
     static bool supported(const AssistantConfig& cfg);
     void offer(const std::string& answer_so_far);
-    bool finish(const std::string& answer);
+    bool finish(const std::string& answer, std::string* err_out = nullptr);
     void cancel();
 private:
-    const char* run();
+    std::string run();
     const AssistantConfig& cfg_; // turn snapshot outlives the worker
     FishMp3Stream::Sink sink_;
     std::function<bool()> interrupted_;
     std::function<void()> on_failure_;
     std::mutex mu_;
-    std::string text_;
+    std::string text_, err_;
+    int total_ms_ = 120000;
     bool done_ = false, ok_ = false;
     std::atomic<bool> cancelled_{false};
     TlsWsClient ws_;
@@ -109,6 +110,12 @@ private:
 
 // Fish-specific buffered HTTP fetch (no streaming sink): uses full buffered body/chunk decode like OTA downloads.
 // format: "pcm", "wav", or "mp3" (mp3 returns decoded 24 kHz mono PCM). Fills sanitized diag on success and failure.
+// Buffered Fish /v1/tts/live synthesis via FishLiveTts. Returns PCM only after sealed MP3 finish.
+bool fetch_fish_tts_ws_buffer(const AssistantConfig& cfg, const std::string& segment,
+                              std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
+                              std::string& err, int timeout_ms = 60000,
+                              size_t max_samples = 60 * 24000);
+
 bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,
                            bool use_msgpack, const std::string& format,
                            std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,
