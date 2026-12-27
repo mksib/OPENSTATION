@@ -211,6 +211,21 @@ int main() {
     check_patch(R"({"sttModel":""})", false);
 
     assert(speech::kTtsIdleTimeoutMs == 45000);
+    assert(speech::kFishTtsIdleTimeoutMs == 180000);
+    {
+        auto hex_of = [](const std::string& b) {
+            const char* hx = "0123456789abcdef";
+            std::string o;
+            for (unsigned char c : b) { o.push_back(hx[c >> 4]); o.push_back(hx[c & 15]); }
+            return o;
+        };
+        // Reference hex generated with Python msgpack 1.1.2 packb(use_bin_type=True).
+        assert(hex_of(speech::pack_fish_tts_msgpack("Привет", "voice123", 24000)) ==
+               "84a474657874acd09fd180d0b8d0b2d0b5d182ac7265666572656e63655f6964a8766f696365313233a6666f726d6174a370636dab73616d706c655f72617465cd5dc0");
+        const std::string long_mp = speech::pack_fish_tts_msgpack(std::string(300, 'x'), "", 24000);
+        assert(hex_of(long_mp).substr(0, 18) == "83a474657874da012c");
+        assert(hex_of(long_mp).size() == (335 * 2));
+    }
 
     ::unlink(c.path.c_str());
     std::cout << "speech_adapters_test OK\n";

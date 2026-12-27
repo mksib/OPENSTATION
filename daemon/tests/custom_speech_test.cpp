@@ -421,9 +421,12 @@ int main() {
         assert(seen_req.rfind("POST /v1/tts HTTP/1.1", 0) == 0);
         assert(seen_req.find("model: s3-pro\r\n") != std::string::npos);
         assert(seen_req.find("Authorization: Bearer fish_key_1\r\n") != std::string::npos);
-        assert(seen_req.find("\"reference_id\":\"933563129e564b19a115bedd57b7406a\"") != std::string::npos);
-        assert(seen_req.find("\"sample_rate\":24000") != std::string::npos);
-        assert(seen_req.find("\"format\":\"pcm\"") != std::string::npos);
+        assert(seen_req.find("Content-Type: application/msgpack\r\n") != std::string::npos);
+        assert(seen_req.find("Accept: */*\r\n") != std::string::npos);
+        const auto hdr_end = seen_req.find("\r\n\r\n");
+        assert(hdr_end != std::string::npos);
+        const std::string wire_body = seen_req.substr(hdr_end + 4);
+        assert(wire_body == speech::pack_fish_tts_msgpack("Привет", cfg.tts_voice, 24000));
     }
 
     std::cout << "custom_speech_test OK\n";

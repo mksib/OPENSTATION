@@ -215,20 +215,23 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
         err = "invalid tts api key";
         return false;
     }
-    const json::Value body = speech::make_tts_request_body(segment, cfg.tts_model, cfg.tts_voice, u.fish_tts, 24000);
+    // Official Fish SDK sends MessagePack + Accept: */* (JSON stream stalled mid-body on real Fish endpoints).
+    std::string body_bytes;
+    if (u.fish_tts) body_bytes = speech::pack_fish_tts_msgpack(segment, cfg.tts_voice, 24000);
+    else body_bytes = speech::make_tts_request_body(segment, cfg.tts_model, cfg.tts_voice, false, 24000).dump(-1);
 
     HttpClientRequest req;
     req.method = "POST";
     req.url = u.tts_endpoint();
-    req.headers["Content-Type"] = "application/json";
-    req.headers["Accept"] = "audio/pcm";
+    req.headers["Content-Type"] = u.fish_tts ? "application/msgpack" : "application/json";
+    req.headers["Accept"] = u.fish_tts ? "*/*" : "audio/pcm";
     if (u.fish_tts && !cfg.tts_model.empty()) req.headers["model"] = cfg.tts_model;
     if (!cfg.tts_api_key.empty()) req.headers["Authorization"] = "Bearer " + cfg.tts_api_key;
-    req.body = body.dump(-1);
+    req.body = std::move(body_bytes);
     req.verify_tls = true;
     req.max_redirects = 0;
-    req.timeout_ms = timeout_ms;  // total segment cap (default 120 s; session abort still cancels immediately)
-    req.idle_timeout_ms = speech::kTtsIdleTimeoutMs;  // 45 s between received body bytes (Fish s3-pro synthesis gaps)
+    req.timeout_ms = timeout_ms;  // total segment cap (session abort still cancels immediately)
+    req.idle_timeout_ms = u.fish_tts ? speech::kFishTtsIdleTimeoutMs : speech::kTtsIdleTimeoutMs;
     req.stream_chunked = true;
     req.max_body_bytes = 8 * 1024 * 1024;
 

@@ -404,8 +404,57 @@ inline bool custom_speech_route_allowed(const std::string& routing, bool service
     return routing == "pc" || routing == "cloud";
 }
 
-// Custom TTS stream timing: generous inter-chunk idle for cloud GPU synthesis pauses (e.g. Fish s3-pro).
+// Custom TTS stream timing: default inter-chunk idle for non-Fish custom TTS.
 constexpr int kTtsIdleTimeoutMs = 45000;
+// Fish official SDK uses httpx.Timeout(240s); http_client caps at 180000 ms — use 180 s for Fish.
+constexpr int kFishTtsIdleTimeoutMs = 180000;
+
+namespace mp_detail {
+inline void put_u16be(std::string& s, uint16_t v) {
+    s.push_back(static_cast<char>((v >> 8) & 0xFF));
+    s.push_back(static_cast<char>(v & 0xFF));
+}
+inline void put_u32be(std::string& s, uint32_t v) {
+    s.push_back(static_cast<char>((v >> 24) & 0xFF));
+    s.push_back(static_cast<char>((v >> 16) & 0xFF));
+    s.push_back(static_cast<char>((v >> 8) & 0xFF));
+    s.push_back(static_cast<char>(v & 0xFF));
+}
+inline void pack_str(std::string& out, const std::string& v) {
+    const size_t n = v.size();
+    if (n <= 31) out.push_back(static_cast<char>(0xa0 | n));
+    else if (n <= 255) { out.push_back(static_cast<char>(0xd9)); out.push_back(static_cast<char>(n)); }
+    else if (n <= 65535) { out.push_back(static_cast<char>(0xda)); put_u16be(out, static_cast<uint16_t>(n)); }
+    else { out.push_back(static_cast<char>(0xdb)); put_u32be(out, static_cast<uint32_t>(n)); }
+    out.append(v);
+}
+inline void pack_uint(std::string& out, uint32_t v) {
+    if (v <= 127) out.push_back(static_cast<char>(v));
+    else if (v <= 255) { out.push_back(static_cast<char>(0xcc)); out.push_back(static_cast<char>(v)); }
+    else if (v <= 65535) { out.push_back(static_cast<char>(0xcd)); put_u16be(out, static_cast<uint16_t>(v)); }
+    else { out.push_back(static_cast<char>(0xce)); put_u32be(out, v); }
+}
+} // namespace mp_detail
+
+// Official Fish SDK /v1/tts body: MessagePack map (text, reference_id?, format="pcm", sample_rate)
+// with canonical minimal msgpack str/int headers (matches msgpack.packb byte-for-byte).
+inline std::string pack_fish_tts_msgpack(const std::string& text, const std::string& voice, int sample_rate) {
+    const std::string ref = trim(voice);
+    std::string out;
+    out.reserve(text.size() + ref.size() + 64);
+    out.push_back(static_cast<char>(ref.empty() ? 0x83 : 0x84));
+    mp_detail::pack_str(out, "text");
+    mp_detail::pack_str(out, text);
+    if (!ref.empty()) {
+        mp_detail::pack_str(out, "reference_id");
+        mp_detail::pack_str(out, ref);
+    }
+    mp_detail::pack_str(out, "format");
+    mp_detail::pack_str(out, "pcm");
+    mp_detail::pack_str(out, "sample_rate");
+    mp_detail::pack_uint(out, static_cast<uint32_t>(sample_rate > 0 ? sample_rate : 24000));
+    return out;
+}
 
 // Fish Audio model header values (docs.fish.audio OpenAPI model enum; Fish has no /v1/models endpoint).
 inline std::vector<std::string> fish_tts_models() {
