@@ -326,6 +326,91 @@ bool decode_mp3_bytes_to_pcm24k(const std::string& mp3, std::vector<int16_t>& pc
     return true;
 }
 
+struct FishMp3Stream::Decoder {
+    explicit Decoder(Sink output) : sink(std::move(output)) { fish_mp3_priv::fish_mp3dec_init(&mp3); }
+    Sink sink;
+    fish_mp3_priv::fish_mp3dec_t mp3{};
+    std::string pending;
+    size_t tag_left = 0;
+    bool header_checked = false, failed = false, ended = false;
+    int rate = 0, phase = 0, previous = 0;
+
+    bool decode_pending() {
+        using namespace fish_mp3_priv;
+        if (!header_checked && pending.size() >= 3) {
+            if (pending.compare(0, 3, "ID3") == 0) {
+                if (pending.size() < 10) return true;
+                for (size_t i = 6; i < 10; ++i) {
+                    const unsigned char b = pending[i];
+                    if (b & 0x80) return false;
+                    tag_left = (tag_left << 7) | b;
+                }
+                if (tag_left > 65536) return false;
+                tag_left += 10 + ((pending[3] == 4 && (pending[5] & 0x10)) ? 10 : 0);
+            }
+            header_checked = true;
+        }
+        size_t pos = std::min(tag_left, pending.size());
+        tag_left -= pos;
+        while (pending.size() - pos >= 4) {
+            const auto* p = reinterpret_cast<const uint8_t*>(pending.data() + pos);
+            if (!hdr_valid(p) || HDR_GET_LAYER(p) != 1 || HDR_GET_BITRATE(p) == 0) return false;
+            const int len = hdr_frame_bytes(p, 0) + hdr_padding(p);
+            if (len <= 4) return false;
+            if (pending.size() - pos < static_cast<size_t>(len)) break;
+            fish_mp3dec_frame_info_t info{};
+            int16_t pcm[1152 * 2];
+            // Pass only the complete frame. minimp3's sync search can discard an incomplete suffix.
+            const int n = fish_mp3dec_decode_frame(&mp3, p, len, pcm, &info);
+            if (info.frame_bytes != len || info.frame_offset != 0 || n <= 0 || (rate && rate != info.hz)) return false;
+            std::vector<int16_t> out;
+            for (int i = 0; i < n; ++i) {
+                const int v = info.channels == 1 ? pcm[i] : (int(pcm[2*i]) + pcm[2*i+1]) / 2;
+                if (!rate) {
+                    rate = info.hz;
+                    phase = rate;
+                    out.push_back(v);
+                } else {
+                    while (phase <= 24000) {
+                        out.push_back((previous * (24000 - phase) + v * phase) / 24000);
+                        phase += rate;
+                    }
+                    phase -= 24000;
+                }
+                previous = v;
+            }
+            if (!out.empty() && !sink(out, false)) return false;
+            pos += len;
+        }
+        pending.erase(0, pos);
+        return true;
+    }
+};
+
+FishMp3Stream::FishMp3Stream(Sink sink) : decoder_(std::make_unique<Decoder>(std::move(sink))) {}
+FishMp3Stream::~FishMp3Stream() = default;
+
+bool FishMp3Stream::push(std::string_view bytes) {
+    auto& d = *decoder_;
+    if (d.failed || d.ended) return false;
+    while (!bytes.empty()) {
+        const auto n = std::min<size_t>(4096, bytes.size());
+        d.pending.append(bytes.substr(0, n));
+        bytes.remove_prefix(n);
+        if (!d.decode_pending()) { d.failed = true; return false; }
+    }
+    return true;
+}
+
+bool FishMp3Stream::finish() {
+    auto& d = *decoder_;
+    if (d.ended || d.failed || !d.rate || !d.pending.empty() || d.tag_left) return false;
+    d.ended = true;
+    std::vector<int16_t> tail;
+    for (; d.phase < 24000; d.phase += d.rate) tail.push_back(d.previous);
+    return d.sink(tail, true);
+}
+
 bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,
                            bool use_msgpack, const std::string& format,
                            std::atomic<bool>* abort_req, std::vector<int16_t>& pcm_out,

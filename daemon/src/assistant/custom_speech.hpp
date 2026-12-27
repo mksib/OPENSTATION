@@ -9,8 +9,10 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -67,6 +69,19 @@ bool extract_wav_pcm16(const std::string& wav, std::vector<int16_t>& pcm_out, in
 // Decode complete MP3 bytes via vendored minimp3, downmix to mono and linear-resample to 24 kHz.
 // source_sr_out receives the decoded source sample rate. Rejects empty/undecodable input.
 bool decode_mp3_bytes_to_pcm24k(const std::string& mp3, std::vector<int16_t>& pcm_out, int& source_sr_out);
+
+// Live Fish MP3 chunks can split frames at arbitrary byte offsets. Finish only on protocol success.
+class FishMp3Stream {
+public:
+    using Sink = std::function<bool(const std::vector<int16_t>&, bool)>;
+    explicit FishMp3Stream(Sink sink);
+    ~FishMp3Stream();
+    bool push(std::string_view bytes);
+    bool finish();
+private:
+    struct Decoder;
+    std::unique_ptr<Decoder> decoder_;
+};
 
 // Fish-specific buffered HTTP fetch (no streaming sink): uses full buffered body/chunk decode like OTA downloads.
 // format: "pcm", "wav", or "mp3" (mp3 returns decoded 24 kHz mono PCM). Fills sanitized diag on success and failure.

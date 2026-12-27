@@ -1,4 +1,5 @@
 #include "assistant/custom_speech.hpp"
+#include "assistant/fish_tts_wire.hpp"
 #include "fish_mp3_fixture.hpp"
 #include "net/http_client.hpp"
 #include "utils/base64.hpp"
@@ -571,6 +572,53 @@ int main() {
         assert(decode_mp3_bytes_to_pcm24k(m2, pcm2, sr));
         assert(sr == 44100);
         assert(pcm2.size() > 5000 && pcm2.size() < 8200); // ~0.25 s at 24 kHz (+ MP3 frame padding)
+    }
+
+    // SDK-compatible MessagePack maps, including binary NULs and terminal reasons.
+    {
+        using namespace openstation::speech::fish_live;
+        assert(start("v") == "\x82\xa5" "event\xa5start\xa7request\x84\xa4text\xa0\xa6" "format\xa3mp3"
+                             "\xa7latency\xa8" "balanced\xacreference_id\xa1v");
+        assert(event("text", " hi") == "\x82\xa5" "event\xa4text\xa4text\xa3 hi");
+        assert(event("flush") == "\x81\xa5" "event\xa5" "flush");
+        assert(event("stop") == "\x81\xa5" "event\xa4stop");
+        std::string wire = "\x83\xa5" "audio\xc4\x02";
+        wire.append("\0\xff", 2);
+        wire += "\xa4meta\x91\x81\xa1x\xc3\xa5" "event\xa5" "audio";
+        std::string_view audio;
+        assert(parse(wire, audio) == Kind::Audio && audio == std::string_view("\0\xff", 2));
+        assert(parse("\x82\xa5" "event\xa6" "finish\xa6reason\xa4stop", audio) == Kind::Finished);
+        assert(parse("\x82\xa5" "event\xa6" "finish\xa6reason\xa5" "error", audio) == Kind::Error);
+        assert(parse("\x81\xa5" "event\xa5" "error", audio) == Kind::Error);
+        wire.pop_back();
+        assert(parse(wire, audio) == Kind::Invalid);
+    }
+
+    // Incremental MP3 output is independent of WS message boundaries, including inside ID3/frame headers.
+    for (const auto& mp3 : {std::string(reinterpret_cast<const char*>(fish_mp3_fixture::kMono24k), fish_mp3_fixture::kMono24kSize),
+                            std::string(reinterpret_cast<const char*>(fish_mp3_fixture::kStereo44k), fish_mp3_fixture::kStereo44kSize)}) {
+        std::vector<int16_t> reference;
+        for (size_t step : {mp3.size(), size_t{1}, size_t{173}}) {
+            std::vector<int16_t> received;
+            int finishes = 0;
+            FishMp3Stream decoder([&](const auto& pcm, bool end) {
+                received.insert(received.end(), pcm.begin(), pcm.end());
+                finishes += end;
+                return true;
+            });
+            for (size_t i = 0; i < mp3.size(); i += step) {
+                assert(decoder.push(std::string_view(mp3).substr(i, step)));
+                if (step == 1 && i == mp3.size() / 2) assert(!received.empty());
+            }
+            assert(finishes == 0 && received.size() > 3500);
+            assert(decoder.finish() && finishes == 1 && !decoder.finish());
+            if (reference.empty()) reference = received;
+            assert(reference == received);
+        }
+        FishMp3Stream truncated([](const auto&, bool end) { assert(!end); return true; });
+        assert(truncated.push(std::string_view(mp3).substr(0, mp3.size() - 1)) && !truncated.finish());
+        FishMp3Stream cancelled([](const auto&, bool) { return false; });
+        assert(!cancelled.push(mp3) && !cancelled.finish());
     }
 
     // 13. Fish TTS now requests JSON format="mp3" and returns decoded 24 kHz PCM from audio/mpeg body.
