@@ -216,17 +216,27 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
         return false;
     }
     // Official Fish SDK sends MessagePack + Accept: */* (JSON stream stalled mid-body on real Fish endpoints).
+    // ElevenLabs uses JSON + xi-api-key + /text-to-speech/{voice_id}/stream?output_format=pcm_24000.
+    const std::string el_ep = u.elevenlabs_tts ? u.elevenlabs_tts_endpoint(cfg.tts_voice) : std::string();
+    if (u.elevenlabs_tts && el_ep.empty()) {
+        err = "tts elevenlabs: укажите voice_id голоса в поле Голос (ttsVoice)";
+        return false;
+    }
     std::string body_bytes;
     if (u.fish_tts) body_bytes = speech::pack_fish_tts_msgpack(segment, cfg.tts_voice, 24000);
+    else if (u.elevenlabs_tts) body_bytes = speech::make_elevenlabs_tts_body(segment, cfg.tts_model).dump(-1);
     else body_bytes = speech::make_tts_request_body(segment, cfg.tts_model, cfg.tts_voice, false, 24000).dump(-1);
 
     HttpClientRequest req;
     req.method = "POST";
-    req.url = u.tts_endpoint();
+    req.url = u.elevenlabs_tts ? el_ep : u.tts_endpoint();
     req.headers["Content-Type"] = u.fish_tts ? "application/msgpack" : "application/json";
-    req.headers["Accept"] = u.fish_tts ? "*/*" : "audio/pcm";
+    req.headers["Accept"] = (u.fish_tts || u.elevenlabs_tts) ? "*/*" : "audio/pcm";
     if (u.fish_tts && !cfg.tts_model.empty()) req.headers["model"] = cfg.tts_model;
-    if (!cfg.tts_api_key.empty()) req.headers["Authorization"] = "Bearer " + cfg.tts_api_key;
+    if (!cfg.tts_api_key.empty()) {
+        if (u.elevenlabs_tts) req.headers["xi-api-key"] = cfg.tts_api_key;
+        else req.headers["Authorization"] = "Bearer " + cfg.tts_api_key;
+    }
     req.body = std::move(body_bytes);
     req.verify_tls = true;
     req.max_redirects = 0;

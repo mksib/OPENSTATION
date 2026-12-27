@@ -147,7 +147,7 @@
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "2.0.43-test_4";
+constexpr const char* kFirmwareVersion = "2.0.43-test_5";
 constexpr const char* kBtExplicitOffPath = "/data/local/openstation/.bt_explicit_off";
 constexpr const char* kPostOtaWizardPath = "/data/local/openstation/post_ota_wizard.ver";
 constexpr const char* kLastBootedFwPath = "/data/local/openstation/.last_booted_fw_ver";
@@ -11249,6 +11249,54 @@ fi
                             json::Value arr = json::Value::make_arr();
                             for (const auto& m : speech::fish_tts_models()) arr.push(json::Value::make_str(m));
                             out["models"] = arr;
+                            return HttpResponse::json(out.dump(-1), 200);
+                        }
+                        if (hu.elevenlabs_tts) {
+                            auto fetch_el_get = [&](const std::string& u2, int tms) -> std::string {
+                                openstation::HttpClientRequest gr;
+                                gr.method = "GET"; gr.url = u2; gr.timeout_ms = tms;
+                                gr.max_redirects = 0; gr.verify_tls = true; gr.max_body_bytes = 2 * 1024 * 1024;
+                                if (!key.empty()) gr.headers["xi-api-key"] = key;
+                                auto r = openstation::http_perform(gr);
+                                return (r.status_code == 200 && r.ok) ? r.body : std::string();
+                            };
+                            std::vector<std::string> ids;
+                            const std::string mb = fetch_el_get(hu.elevenlabs_models_endpoint(), 10000);
+                            json::Value mp;
+                            if (!mb.empty() && json::Parser::parse(mb, mp) && mp.is_arr()) {
+                                for (const auto& it : mp.arr_val) {
+                                    if (!it.is_obj()) continue;
+                                    if (const auto* c = it.get("can_do_text_to_speech"); c && c->is_bool() && !c->as_bool()) continue;
+                                    if (const auto* m = it.get("model_id"); m && m->is_str() && !m->as_str().empty() && m->as_str().size() <= 128)
+                                        ids.push_back(m->as_str());
+                                }
+                            }
+                            if (ids.empty()) ids = speech::elevenlabs_tts_models();
+                            json::Value voices = json::Value::make_arr();
+                            const std::string vb = fetch_el_get(hu.elevenlabs_voices_endpoint(), 8000);
+                            json::Value vp;
+                            if (!vb.empty() && json::Parser::parse(vb, vp) && vp.is_obj()) {
+                                if (const auto* va = vp.get("voices"); va && va->is_arr()) {
+                                    size_t cnt = 0;
+                                    for (const auto& vitem : va->arr_val) {
+                                        if (++cnt > 300) break;
+                                        if (!vitem.is_obj()) continue;
+                                        const auto* idv = vitem.get("voice_id");
+                                        if (!idv || !idv->is_str() || idv->as_str().empty()) continue;
+                                        json::Value vo = json::Value::make_obj();
+                                        vo["id"] = json::Value::make_str(idv->as_str());
+                                        const auto* nm = vitem.get("name");
+                                        vo["name"] = json::Value::make_str((nm && nm->is_str()) ? nm->as_str() : idv->as_str());
+                                        voices.push(vo);
+                                    }
+                                }
+                            }
+                            json::Value out = json::Value::make_obj();
+                            out["ok"] = json::Value::make_bool(true);
+                            json::Value list = json::Value::make_arr();
+                            for (const auto& m : ids) list.push(json::Value::make_str(m));
+                            out["models"] = list;
+                            out["voices"] = voices;
                             return HttpResponse::json(out.dump(-1), 200);
                         }
                     }

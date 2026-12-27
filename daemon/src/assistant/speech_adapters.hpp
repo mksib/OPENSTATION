@@ -46,9 +46,22 @@ struct HttpBaseUrl {
     std::string base;        // scheme://host[:port] + normalized path (no trailing '/', no trailing /v1)
     std::string origin;      // canonical scheme://host:port
     bool fish_tts = false;   // Fish Audio / Fish Speech native /v1/tts endpoint
+    bool elevenlabs_tts = false; // ElevenLabs /v1/text-to-speech/{voice_id}/stream endpoint
+    std::string elevenlabs_root;       // e.g. https://api.elevenlabs.io/v1
+    std::string elevenlabs_url_voice;  // voice_id taken from URL path when present
 
     std::string stt_endpoint() const { return base + "/v1/audio/transcriptions"; }
     std::string tts_endpoint() const { return base + (fish_tts ? "/v1/tts" : "/v1/audio/speech"); }
+    std::string elevenlabs_models_endpoint() const { return elevenlabs_root + "/models"; }
+    std::string elevenlabs_voices_endpoint() const { return elevenlabs_root + "/voices"; }
+    std::string elevenlabs_tts_endpoint(const std::string& voice) const {
+        const std::string v = !elevenlabs_url_voice.empty() ? elevenlabs_url_voice : trim(voice);
+        if (v.empty() || v.size() > 64) return {};
+        for (unsigned char c : v) {
+            if (!(std::isalnum(c) || c == '-' || c == '_')) return {};
+        }
+        return elevenlabs_root + "/text-to-speech/" + v + "/stream?output_format=pcm_24000";
+    }
 };
 
 inline bool parse_host_port(const std::string& authority, int default_port,
@@ -125,10 +138,27 @@ inline bool validate_http_base(const std::string& raw, HttpBaseUrl& out, std::st
     out.port = port;
     out.host_port = host_port;
     out.origin = scheme + "://" + lower_ascii(host_port);
-    const bool fish = (host == "api.fish.audio") ||
-                      (path.size() >= 7 && path.compare(path.size() - 7, 7, "/v1/tts") == 0);
+    const bool el = (host == "api.elevenlabs.io" ||
+                     (host.size() > 14 && host.compare(host.size() - 14, 14, ".elevenlabs.io") == 0) ||
+                     path.find("/text-to-speech") != std::string::npos);
+    const bool fish = !el && ((host == "api.fish.audio") ||
+                      (path.size() >= 7 && path.compare(path.size() - 7, 7, "/v1/tts") == 0));
     out.fish_tts = fish;
+    out.elevenlabs_tts = el;
     out.base = fish ? out.origin : (out.origin + path);
+    if (el) {
+        const auto tpos = path.find("/text-to-speech");
+        std::string prefix = (tpos == std::string::npos) ? path : path.substr(0, tpos);
+        while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
+        out.elevenlabs_root = (prefix.empty() || prefix == "/") ? (out.origin + "/v1") : (out.origin + prefix);
+        if (tpos != std::string::npos && tpos + 16 <= path.size() && path[tpos + 15] == '/') {
+            std::string v = path.substr(tpos + 16);
+            const auto vs = v.find('/');
+            if (vs != std::string::npos) v.resize(vs);
+            out.elevenlabs_url_voice = v;
+        }
+        out.base = out.origin;
+    }
     return true;
 }
 
@@ -459,6 +489,18 @@ inline std::string pack_fish_tts_msgpack(const std::string& text, const std::str
 // Fish Audio model header values (docs.fish.audio OpenAPI model enum; Fish has no /v1/models endpoint).
 inline std::vector<std::string> fish_tts_models() {
     return {"s3-pro", "s2.1-pro", "s2.1-pro-free", "s2-pro", "s1", "drama-3"};
+}
+
+// ElevenLabs TTS model_id defaults per official OpenAPI (Body_text_to_speech_stream).
+inline std::vector<std::string> elevenlabs_tts_models() {
+    return {"eleven_multilingual_v2", "eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v3", "eleven_monolingual_v1"};
+}
+
+inline json::Value make_elevenlabs_tts_body(const std::string& text, const std::string& model) {
+    json::Value body = json::Value::make_obj();
+    body["text"] = json::Value::make_str(text);
+    body["model_id"] = json::Value::make_str(trim(model).empty() ? "eleven_multilingual_v2" : trim(model));
+    return body;
 }
 
 // TTS request body: Fish Audio/Fish Speech native schema vs OpenAI /v1/audio/speech schema.

@@ -429,6 +429,51 @@ int main() {
         assert(wire_body == speech::pack_fish_tts_msgpack("Привет", cfg.tts_voice, 24000));
     }
 
+    // 9. ElevenLabs native wire format: /text-to-speech/{voice_id}/stream?output_format=pcm_24000 + xi-api-key.
+    {
+        std::vector<int16_t> src(9600);
+        for (size_t i = 0; i < src.size(); ++i) src[i] = static_cast<int16_t>((static_cast<int>(i) % 200) - 100);
+        const std::string raw(reinterpret_cast<const char*>(src.data()), src.size() * 2);
+        std::string seen_req;
+        TcpOnce srv([&](int fd) {
+            std::string hdr = read_headers(fd);
+            auto cl_pos = hdr.find("Content-Length:");
+            size_t want_body = 0;
+            if (cl_pos != std::string::npos) want_body = std::stoul(hdr.substr(cl_pos + 15));
+            std::string all = hdr;
+            size_t body_start = hdr.size();
+            while (all.size() < body_start + want_body) {
+                char b[1024];
+                ssize_t n = ::recv(fd, b, sizeof(b), 0);
+                if (n <= 0) break;
+                all.append(b, static_cast<size_t>(n));
+            }
+            seen_req = all;
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: " +
+                         std::to_string(raw.size()) + "\r\nConnection: close\r\n\r\n" + raw);
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1/text-to-speech";
+        cfg.tts_api_key = "el_key_9";
+        cfg.tts_model = "";
+        cfg.tts_voice = "testVoice42";
+        std::vector<int16_t> got;
+        std::string err;
+        assert(stream_tts_pcm(cfg, "Привет", nullptr,
+            [&](const std::vector<int16_t>& p, bool) { got.insert(got.end(), p.begin(), p.end()); return true; }, err));
+        assert(got == src);
+        assert(seen_req.rfind("POST /v1/text-to-speech/testVoice42/stream?output_format=pcm_24000 HTTP/1.1\r\n", 0) == 0);
+        assert(seen_req.find("xi-api-key: el_key_9\r\n") != std::string::npos);
+        assert(seen_req.find("Authorization:") == std::string::npos);
+        assert(seen_req.find("Content-Type: application/json\r\n") != std::string::npos);
+        assert(seen_req.find("Accept: */*\r\n") != std::string::npos);
+        json::Value wb;
+        const auto hdr_end = seen_req.find("\r\n\r\n");
+        assert(hdr_end != std::string::npos && json::Parser::parse(seen_req.substr(hdr_end + 4), wb));
+        assert(wb.get("model_id") && wb.get("model_id")->as_str() == "eleven_multilingual_v2");
+        assert(wb.get("text") && wb.get("text")->as_str() == "Привет");
+    }
+
     std::cout << "custom_speech_test OK\n";
     return 0;
 }

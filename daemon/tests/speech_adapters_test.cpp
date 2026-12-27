@@ -227,6 +227,32 @@ int main() {
         assert(hex_of(long_mp).size() == (335 * 2));
     }
 
+    {
+        speech::HttpBaseUrl eu;
+        std::string eerr;
+        assert(speech::validate_http_base("https://api.elevenlabs.io", eu, eerr));
+        assert(eu.elevenlabs_tts && !eu.fish_tts);
+        assert(eu.elevenlabs_root == "https://api.elevenlabs.io/v1");
+        assert(eu.elevenlabs_tts_endpoint("21m00Tcm4TlvDq8ikWAM") ==
+               "https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM/stream?output_format=pcm_24000");
+        assert(eu.elevenlabs_models_endpoint() == "https://api.elevenlabs.io/v1/models");
+        assert(eu.elevenlabs_voices_endpoint() == "https://api.elevenlabs.io/v1/voices");
+        assert(eu.elevenlabs_tts_endpoint("").empty());
+        assert(eu.elevenlabs_tts_endpoint("../bad").empty());
+
+        speech::HttpBaseUrl eu2;
+        assert(speech::validate_http_base("https://api.elevenlabs.io/v1/text-to-speech/abc123DEF/stream", eu2, eerr));
+        assert(eu2.elevenlabs_tts && eu2.elevenlabs_url_voice == "abc123DEF");
+        assert(eu2.elevenlabs_tts_endpoint("other") ==
+               "https://api.elevenlabs.io/v1/text-to-speech/abc123DEF/stream?output_format=pcm_24000");
+
+        auto eb = speech::make_elevenlabs_tts_body("Привет", "");
+        assert(eb.get("text") && eb.get("text")->as_str() == "Привет");
+        assert(eb.get("model_id") && eb.get("model_id")->as_str() == "eleven_multilingual_v2");
+        auto eb2 = speech::make_elevenlabs_tts_body("Hi", "eleven_flash_v2_5");
+        assert(eb2.get("model_id")->as_str() == "eleven_flash_v2_5");
+    }
+
     ::unlink(c.path.c_str());
     std::cout << "speech_adapters_test OK\n";
     return 0;

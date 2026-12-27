@@ -982,21 +982,21 @@
               <div id="astTtsCustomFields" hidden>
                 <div class="form-row">
                   <label for="astTtsUrl">Адрес TTS (ttsUrl)</label>
-                  <input type="text" id="astTtsUrl" placeholder="http://192.168.1.20:8000/v1 или https://api.fish.audio/v1/tts" autocomplete="off" />
+                  <input type="text" id="astTtsUrl" placeholder="http://192.168.1.20:8000/v1, https://api.fish.audio/v1/tts или https://api.elevenlabs.io" autocomplete="off" />
                 </div>
                 <div class="form-row">
-                  <label for="astTtsVoice">Голос TTS (ttsVoice / reference_id)</label>
-                  <input type="text" id="astTtsVoice" placeholder="alloy или Fish Audio reference_id" autocomplete="off" />
+                  <label for="astTtsVoice">Голос TTS (ttsVoice / reference_id / voice_id)</label>
+                  <input type="text" id="astTtsVoice" placeholder="alloy, Fish reference_id или ElevenLabs voice_id" autocomplete="off" />
                 </div>
                 <div class="form-row">
                   <label for="astTtsModel">Модель TTS (ttsModel)</label>
                   <div class="cloud-model-row">
-                    <input type="text" id="astTtsModel" list="astTtsModelDatalist" maxlength="128" placeholder="tts-1 или s3-pro" autocomplete="off" />
+                    <input type="text" id="astTtsModel" list="astTtsModelDatalist" maxlength="128" placeholder="tts-1, s3-pro или eleven_multilingual_v2" autocomplete="off" />
                     <button type="button" class="btn" id="btnAstTtsModels">Список</button>
                   </div>
                   <datalist id="astTtsModelDatalist"></datalist>
                   <div id="astTtsModelsBox" class="cloud-models-dropdown" hidden></div>
-                  <div class="hint" id="astTtsModelsHint">Нажмите «Список», чтобы увидеть доступные модели сервера (для Fish Audio — модели s3-pro, s2.1-pro и др.).</div>
+                  <div class="hint" id="astTtsModelsHint">Нажмите «Список», чтобы увидеть модели сервера (Fish: s3-pro…; ElevenLabs: eleven_multilingual_v2… — для ElevenLabs также подгрузятся подсказки голосов в поле «Голос TTS»).</div>
                 </div>
                 <div class="form-row">
                   <label for="astTtsApiKey">Ключ TTS (необязательно)</label>

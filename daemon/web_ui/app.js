@@ -677,7 +677,31 @@
         }));
         box.hidden = false;
       }
-      if (hint) hint.textContent = `Найдено моделей: ${models.length}. Нажмите на модель выше или введите ID вручную.`;
+      let voiceNote = "";
+      if (kind === "tts") {
+        const voiceInput = $("astTtsVoice");
+        const voices = Array.isArray(r?.voices) ? r.voices : [];
+        if (voiceInput && voices.length && typeof document !== "undefined") {
+          let vdl = $("astTtsVoiceDatalist");
+          if (!vdl) {
+            vdl = document.createElement("datalist");
+            vdl.id = "astTtsVoiceDatalist";
+            (voiceInput.parentNode || document.body).appendChild(vdl);
+          }
+          voiceInput.setAttribute("list", vdl.id);
+          vdl.replaceChildren(...voices.map((v) => {
+            const id = typeof v === "string" ? v : (v?.id || "");
+            const nm = typeof v === "string" ? v : (v?.name || id);
+            const o = document.createElement("option");
+            o.value = id;
+            o.label = nm;
+            o.textContent = nm;
+            return o;
+          }));
+          voiceNote = ` Подсказки ${voices.length} голосов добавлены в поле «Голос TTS» — кликните в него.`;
+        }
+      }
+      if (hint) hint.textContent = `Найдено моделей: ${models.length}. Нажмите на модель выше или введите ID вручную.` + voiceNote;
       if (!silent) showToast(`Загружено моделей: ${models.length}`);
     } catch (e) {
       if (!silent) showToast(e.message || "Не удалось получить список моделей", true);
