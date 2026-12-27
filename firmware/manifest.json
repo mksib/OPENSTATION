@@ -4,15 +4,15 @@
   "channel": "max",
   "device": "yandexstation_2",
   "isBeta": false,
-  "version": "2.0.43-test_10",
+  "version": "2.0.43-test_9.1",
   "autonomous": true,
-  "changelog": "2.0.43-test_10: опция Home Assistant MCP в настройках умного дома (протокол MCP и клиент HA), диагностика Fish TTS WS (таймауты частичных бинарных кадров и простоя, счётчики rx_bytes, pending, frame, frag_bytes, idle_ms), версия 2.0.43-test_10.",
-  "buildTimeUtc": "2026-12-27T22:46:22Z",
+  "changelog": "2.0.43-test_9.1: исправлено сравнение версий OTA с суффиксами test_9/test_10 (числовое сравнение пре-релизов); включает опцию Home Assistant MCP и диагностику Fish TTS WS.",
+  "buildTimeUtc": "2026-12-27T22:58:55Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 18498760,
-      "sha256": "ef44c0c6659715971d7f007a0cf321d5635b12d0ee5bed8cd90c483d3a6ef65d",
+      "size": 18500008,
+      "sha256": "1f30a6a73d0e783673a25cc352cbcba93e020d3d54db47441ad03e78b3d168f1",
       "url": "https://raw.githubusercontent.com/mksib/OPENSTATION/ota/max/firmware/openstationd"
     },
     "bootlogod": {
