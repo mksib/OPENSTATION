@@ -4,16 +4,16 @@
   "channel": "max",
   "device": "yandexstation_2",
   "isBeta": false,
-  "version": "2.0.41",
+  "version": "2.0.43-test_7",
   "autonomous": true,
-  "changelog": "Обновили лаунчер и веб-панель, добавили часы и пиксельную Алису поверх приложений. Улучшили голосовое управление, восстановление связи с Gemini, выбор плеера и настройки умного дома. Исправили отображение режимов HDMI и прогресса загрузки обновлений. Пульт для Android обновлён до 1.1.2.",
-  "buildTimeUtc": "2026-12-27T03:01:12Z",
+  "changelog": "2.0.43-test_7: Fish TTS как в Home Assistant и официальном SDK — format=mp3, полный ответ, локальный MP3-декод в 24кГц.",
+  "buildTimeUtc": "2026-12-27T17:17:08Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 17907128,
-      "sha256": "6056ecc01bf7af12c8577f6a96c22235a81dfa77295c6019cd95b3a53da3dc1c",
-      "url": "https://github.com/Olegu621/OPENSTATION/releases/download/v2.0.41/openstationd"
+      "size": 18368120,
+      "sha256": "54533725fb5a230a9fad90c178a4e9502f18be5686280cdc1d90b9ebc6d395a0",
+      "url": "https://raw.githubusercontent.com/mksib/OPENSTATION/ota/max/firmware/openstationd"
     },
     "bootlogod": {
       "fileName": "bootlogod",
