@@ -67,6 +67,44 @@ int main() {
     assert(!is_unsupported_stream_rejection(401, "stream unauthorized"));
     assert(!is_unsupported_stream_rejection(200, "stream"));
 
+    // 1b. Live reply handoff guards: interruption truth table, final-only priming, no replay.
+    {
+        using HR = LiveReplyHandoff;
+        assert(!HR::interrupted(false, true, false, false));
+        assert(HR::interrupted(true, true, false, false));   // abort
+        assert(HR::interrupted(false, false, false, false)); // !running
+        assert(HR::interrupted(false, true, true, false));   // mic muted
+        assert(HR::interrupted(false, true, false, true));   // Listening state
+
+        assert(!HR::deliverable_final(""));
+        assert(!HR::deliverable_final(" \t\r\n\v\f"));
+        assert(HR::deliverable_final(" Готово. "));
+
+        // No SSE offered -> verified final primes Fish exactly once (no replay on repeat).
+        {
+            HR h;
+            int offers = 0;
+            std::string last;
+            auto offer = [&](const std::string& s) { ++offers; last = s; };
+            assert(!h.prime_final("", false, offer));
+            assert(!h.prime_final("   ", false, offer));
+            assert(!h.prime_final("Финальный ответ", true, offer)); // interrupted chat
+            assert(offers == 0 && !h.sse_offered);
+            assert(h.prime_final("Финальный ответ", false, offer));
+            assert(offers == 1 && last == "Финальный ответ" && h.sse_offered);
+            assert(!h.prime_final("Финальный ответ", false, offer));
+            assert(offers == 1);
+        }
+        // SSE already offered deltas -> final answer does not re-prime/replay.
+        {
+            HR h;
+            h.sse_offered = true;
+            int offers = 0;
+            assert(!h.prime_final("Полный ответ", false, [&](const std::string&) { ++offers; }));
+            assert(offers == 0);
+        }
+    }
+
     // 2. Fake clock/output scheduler tests (manual tick, no worker thread).
     struct FakeRig {
         int64_t now = 1000;

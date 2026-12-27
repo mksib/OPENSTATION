@@ -186,6 +186,31 @@ inline bool is_unsupported_stream_rejection(int status, const std::string& body)
     return low.find("stream") != std::string::npos;
 }
 
+// Live reply handoff policy: only verified final answers (never blank/error placeholders)
+// prime Fish when no SSE deltas were offered, and never more than once per turn (no replay).
+struct LiveReplyHandoff {
+    bool sse_offered = false;
+
+    static bool interrupted(bool session_abort, bool running, bool mic_muted, bool listening_state) {
+        return session_abort || !running || mic_muted || listening_state;
+    }
+
+    static bool deliverable_final(const std::string& answer) {
+        for (unsigned char c : answer) {
+            if (std::isspace(c) == 0) return true;
+        }
+        return false;
+    }
+
+    template <typename OfferFn>
+    bool prime_final(const std::string& answer, bool is_interrupted, OfferFn&& offer_fn) {
+        if (sse_offered || is_interrupted || !deliverable_final(answer)) return false;
+        sse_offered = true; // mark before callback so reentrant/repeated calls never re-prime
+        offer_fn(answer);
+        return true;
+    }
+};
+
 class StatusCueScheduler;
 
 // Thread-local context so tool dispatch (including nested/delegated calls on the same

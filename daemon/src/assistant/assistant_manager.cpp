@@ -2208,6 +2208,11 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
     const bool stream_cues = (cfg.routing == "pc" && cfg.status_voiceovers_enabled && cues != nullptr);
     TurnCueThreadScope turn_cue_scope(stream_cues ? cues : nullptr);
     bool stream_retry_used = false;
+    LiveReplyHandoff fish_handoff;
+    const auto chat_interrupted = [&]() {
+        return LiveReplyHandoff::interrupted(session_abort_.load(), running_.load(),
+                                            mic_muted_.load(), state_.load() == AssistantState::Listening);
+    };
     // SSE drives PC cues and Fish independently. Never speak a provisional tool-capable round.
     auto do_chat_http = [&](HttpClientRequest req, bool allow_stream_retry) -> HttpClientResponse {
         if (!stream_cues && !fish) return http_perform(req);
@@ -2223,19 +2228,40 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         sreq.max_body_bytes = 4 * 1024 * 1024;
         SseChatAssembler assembler;
         bool reply_200 = false;
-        sreq.on_headers = [&](const HttpClientResponse& h) { reply_200 = h.status_code == 200; return true; };
+        sreq.on_headers = [&](const HttpClientResponse& h) {
+            reply_200 = h.status_code == 200;
+            if (chat_interrupted()) {
+                if (fish) fish->cancel();
+                return false;
+            }
+            return true;
+        };
         auto offer_text = [&] {
-            if (speak_deltas && reply_200) {
-                if (const auto* content = assembler.speech_text()) fish->offer(*content);
+            if (speak_deltas && reply_200 && fish && !chat_interrupted()) {
+                if (const auto* content = assembler.speech_text()) {
+                    if (!content->empty()) fish_handoff.sse_offered = true;
+                    fish->offer(*content);
+                }
             }
         };
         sreq.on_body_chunk = [&](const char* data, size_t len) {
-            if (!assembler.feed(data, len)) return false;
-            if (stream_cues && assembler.meaningful()) cues->note_first_token();
+            if (chat_interrupted()) {
+                if (fish) fish->cancel();
+                return false;
+            }
+            if (!assembler.feed(data, len)) {
+                if (fish && speak_deltas) fish->cancel();
+                return false;
+            }
+            if (stream_cues && cues && assembler.meaningful()) cues->note_first_token();
             offer_text();
             return true;
         };
         HttpClientResponse resp = http_perform(sreq);
+        if (chat_interrupted()) {
+            if (fish) fish->cancel();
+            return resp;
+        }
         assembler.finish();
         if (resp.status_code == 200 && (assembler.saw_sse() || !assembler.raw().empty())) {
             if (assembler.saw_sse()) {
@@ -2293,8 +2319,12 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
     const bool use_tools = (hosted || (cfg.routing == "pc" && cfg.pc_tools_enabled)) && static_cast<bool>(cb_.execute_tool);
     if (!use_tools) {
         base_req.abort_req = &session_abort_;
-        if (stream_cues) cues->arm_thinking();
+        if (stream_cues && cues) cues->arm_thinking();
         auto response = do_chat_http(base_req, true);
+        if (chat_interrupted()) {
+            if (fish) fish->cancel();
+            return "";
+        }
         if (hosted) {
             if (response.status_code == 401 || response.status_code == 403)
                 return "Провайдер отклонил запрос. Проверьте ключ и доступ к модели.";
@@ -2308,7 +2338,14 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         Value value;
         if (json::Parser::parse(response.body, value)) {
             auto answer = trim_str(local_voice::chat_answer(value));
-            if (!answer.empty()) return answer;
+            if (!answer.empty()) {
+                // Verified non-tool final answer: prime Fish if SSE did not already stream it.
+                if (fish) {
+                    fish_handoff.prime_final(answer, chat_interrupted(),
+                                             [&](const std::string& s) { if (fish) fish->offer(s); });
+                }
+                return answer;
+            }
         }
         return "Модель не вернула текст ответа.";
     }
@@ -2356,7 +2393,7 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
     std::map<std::string, int> seen_calls;
     constexpr int kMaxCloudToolRounds = 6;
     for (int round = 0; round < kMaxCloudToolRounds; ++round) {
-        if (session_abort_.load() || !running_.load()) return "";
+        if (chat_interrupted()) return "";
         const bool final_round = (round == kMaxCloudToolRounds - 1);
         Value req_body = body;
         req_body["messages"] = messages;
@@ -2373,6 +2410,10 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         req.max_body_bytes = 256 * 1024;
         req.abort_req = &session_abort_;
         auto response = do_chat_http(req, !any_tool_dispatched);
+        if (chat_interrupted()) {
+            if (fish) fish->cancel();
+            return "";
+        }
 
         // On first tools-related HTTP 400 retry once without tools and with a text-only prompt,
         // retaining conversation context (user/assistant text) and Authorization headers.
@@ -2411,12 +2452,17 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         const auto* tcs = msg->get("tool_calls");
         if (!tools_supported || final_round || !tcs || !tcs->is_arr() || tcs->arr_val.empty()) {
             auto answer = trim_str(local_voice::chat_answer(value));
+            if (fish && !answer.empty()) {
+                // Final round without tool dispatch: verified assistant text, never a placeholder.
+                fish_handoff.prime_final(answer, chat_interrupted(),
+                                         [&](const std::string& s) { if (fish) fish->offer(s); });
+            }
             return answer.empty() ? "Готово." : answer;
         }
 
         messages.push(*msg);
         for (const auto& tc : tcs->arr_val) {
-            if (session_abort_.load() || !running_.load()) return "";
+            if (chat_interrupted()) return "";
             const std::string call_id = tc.get("id") ? tc.get("id")->as_str() : "call_0";
             const auto* fn = tc.get("function");
             const std::string tool_name = (fn && fn->get("name")) ? fn->get("name")->as_str() : "";
@@ -2709,8 +2755,8 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
         bool fish_started = false;
         std::vector<int16_t> fish_pending;
         const auto fish_interrupted = [&] {
-            return session_abort_.load() || !running_.load() || mic_muted_.load() ||
-                   state_.load() == AssistantState::Listening;
+            return LiveReplyHandoff::interrupted(session_abort_.load(), running_.load(),
+                                                mic_muted_.load(), state_.load() == AssistantState::Listening);
         };
         std::unique_ptr<FishLiveTts> fish;
         if (service) {
@@ -2948,11 +2994,21 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
         }
         bool fish_ok = false;
         if (fish) {
-            if (fish_interrupted() || answer == "Готово") fish->cancel();
+            // finish() only completes when offered text matches answer; never finish errors/empty.
+            if (fish_interrupted() || answer.empty() || answer == "Готово") fish->cancel();
             else fish_ok = fish->finish(answer);
         }
         if (turn_cues) turn_cues->stop_for_reply_or_capture();
-        if (!running_ || session_abort_) return true;
+        if (!running_ || session_abort_ || mic_muted_) return true;
+        if (!service && state_.load() == AssistantState::Listening) {
+            // Interrupted chat must not record error/partial history or fall back to replaying it.
+            // Preserve interrupted-listen flow exactly like an interrupted reply drain.
+            if (fish_started && cb_.clear_playback) cb_.clear_playback();
+            auto_followup = false;
+            src = TriggerSource::Manual;
+            text.clear();
+            continue;
+        }
         if (!service) {
             { std::lock_guard<std::mutex> lk(hist_mu_); last_model_text_=answer; }
             append_history("model", answer, oauth_route);
