@@ -4,6 +4,7 @@
 #include "assistant/listening_deadline.hpp"
 #include "assistant/custom_speech.hpp"
 #include "assistant/failure_cue_asset.hpp"
+#include "assistant/status_cues.hpp"
 #include "net/http_client.hpp"
 #include "assistant/assistant_manager.hpp"
 #include "assistant/agent_runner.hpp"
@@ -2205,8 +2206,75 @@ std::vector<int16_t> AssistantManager::capture_voice_for_chat(TriggerSource src,
 }
 
 std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const std::string& text,
-                                              const SessionPairList& prior_pairs) {
+                                              const SessionPairList& prior_pairs, StatusCueScheduler* cues) {
     using json::Value;
+    const bool stream_cues = (cfg.routing == "pc" && cfg.status_voiceovers_enabled && cues != nullptr);
+    TurnCueThreadScope turn_cue_scope(stream_cues ? cues : nullptr);
+    bool stream_retry_used = false;
+    // When cues enabled on PC, request SSE streaming; assemble SSE into non-stream message for
+    // the existing loop. Plain JSON responses are accepted. Explicit unsupported-stream 400/422
+    // retries once without streaming (never after output/dispatch).
+    auto do_chat_http = [&](HttpClientRequest req, bool allow_stream_retry) -> HttpClientResponse {
+        if (!stream_cues) return http_perform(req);
+        Value rb;
+        if (!json::Parser::parse(req.body, rb) || !rb.is_obj()) return http_perform(req);
+        rb["stream"] = Value::make_bool(true);
+        HttpClientRequest sreq = req;
+        sreq.body = rb.dump(-1);
+        sreq.stream_chunked = true;
+        sreq.max_body_bytes = 4 * 1024 * 1024;
+        SseChatAssembler assembler;
+        sreq.on_body_chunk = [&](const char* data, size_t len) {
+            if (!assembler.feed(data, len)) return false;
+            if (assembler.meaningful()) cues->note_first_token();
+            return true;
+        };
+        HttpClientResponse resp = http_perform(sreq);
+        assembler.finish();
+        if (resp.status_code == 200 && (assembler.saw_sse() || !assembler.raw().empty())) {
+            if (assembler.saw_sse()) {
+                resp.body = assembler.to_chat_response().dump(-1);
+                if (assembler.done()) { resp.truncated = false; resp.ok = true; }
+            } else {
+                resp.body = assembler.raw();
+            }
+            Value pv;
+            if (json::Parser::parse(resp.body, pv) && pv.is_obj()) {
+                const auto* ch = pv.get("choices");
+                if (ch && ch->is_arr() && !ch->arr_val.empty()) {
+                    const auto* m = ch->arr_val.front().get("message");
+                    if (m && SseChatAssembler::message_meaningful(*m)) cues->note_first_token();
+                }
+            }
+            return resp;
+        }
+        if (allow_stream_retry && !stream_retry_used && !assembler.meaningful() &&
+            is_unsupported_stream_rejection(resp.status_code, resp.body)) {
+            stream_retry_used = true;
+            LOGW("Assistant", "PC model rejected stream (HTTP %d); retrying without streaming", resp.status_code);
+            HttpClientRequest nreq = req;
+            Value nb;
+            if (json::Parser::parse(nreq.body, nb) && nb.is_obj()) {
+                nb["stream"] = Value::make_bool(false);
+                nreq.body = nb.dump(-1);
+            }
+            nreq.stream_chunked = false;
+            nreq.on_body_chunk = nullptr;
+            HttpClientResponse nresp = http_perform(nreq);
+            if (nresp.status_code == 200) {
+                Value pv;
+                if (json::Parser::parse(nresp.body, pv) && pv.is_obj()) {
+                    const auto* ch = pv.get("choices");
+                    if (ch && ch->is_arr() && !ch->arr_val.empty()) {
+                        const auto* m = ch->arr_val.front().get("message");
+                        if (m && SseChatAssembler::message_meaningful(*m)) cues->note_first_token();
+                    }
+                }
+            }
+            return nresp;
+        }
+        return resp;
+    };
     const bool hosted = cfg.routing == "cloud";
     HttpClientRequest base_req;
     if (!local_voice::make_chat_request(cfg, text, base_req, prior_pairs))
@@ -2217,7 +2285,8 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
     const bool use_tools = (hosted || (cfg.routing == "pc" && cfg.pc_tools_enabled)) && static_cast<bool>(cb_.execute_tool);
     if (!use_tools) {
         base_req.abort_req = &session_abort_;
-        auto response = http_perform(base_req);
+        if (stream_cues) cues->arm_thinking();
+        auto response = do_chat_http(base_req, true);
         if (hosted) {
             if (response.status_code == 401 || response.status_code == 403)
                 return "Провайдер отклонил запрос. Проверьте ключ и доступ к модели.";
@@ -2274,6 +2343,7 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
 
     bool tools_supported = tools.is_arr() && !tools.arr_val.empty();
     bool no_tools_retry_done = false;
+    bool any_tool_dispatched = false;
     const Value initial_messages = messages;
     std::map<std::string, int> seen_calls;
     constexpr int kMaxCloudToolRounds = 6;
@@ -2294,7 +2364,7 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         req.body = req_body.dump(-1);
         req.max_body_bytes = 256 * 1024;
         req.abort_req = &session_abort_;
-        auto response = http_perform(req);
+        auto response = do_chat_http(req, stream_cues && !any_tool_dispatched);
 
         // On first tools-related HTTP 400 retry once without tools and with a text-only prompt,
         // retaining conversation context (user/assistant text) and Authorization headers.
@@ -2356,6 +2426,7 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
                 }
                 LOGI("Assistant", "Cloud tool call [%s]: %s", call_id.c_str(), tool_name.c_str());
                 SessionToolCallScope scope;
+                any_tool_dispatched = true;
                 std::string routed_tool = tool_name;
                 voice_intent::route(text, routed_tool, args_obj);
                 tool_res = cb_.execute_tool(routed_tool, args_obj, &session_abort_);
@@ -2602,6 +2673,26 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
         route(oauth_route ? "chatgpt_oauth_codex"
                           : (cfg.routing == "pc" || cfg.routing == "cloud" ? cfg.routing : "local"));
         std::string answer;
+        std::unique_ptr<StatusCueScheduler> turn_cues;
+        if (ordinary_pc && cfg.status_voiceovers_enabled && cb_.play_pcm_tagged && cb_.audio_drain_info) {
+            StatusCueScheduler::Callbacks ccb;
+            ccb.play = [this](const int16_t* pcm, size_t frames, int rate, uint64_t tkt) {
+                if (cb_.play_pcm_tagged) cb_.play_pcm_tagged(pcm, frames, rate, 1, tkt, true);
+            };
+            ccb.clear_playback = [this]() { if (cb_.clear_playback) cb_.clear_playback(); };
+            ccb.is_playing = [this](uint64_t tkt) {
+                if (!cb_.audio_drain_info) return false;
+                const auto info = cb_.audio_drain_info(tkt);
+                return info.found && info.state == DrainState::Pending;
+            };
+            ccb.is_aborted = [this]() {
+                return session_abort_.load() || !running_.load() || mic_muted_.load() ||
+                       state_.load() == AssistantState::Listening;
+            };
+            ccb.now_ms = []() { return steady_now_ms(); };
+            const uint64_t base_tkt = 0x5800000000000000ULL + (tts_ticket_seq_.fetch_add(1) << 8);
+            turn_cues = std::make_unique<StatusCueScheduler>(std::move(ccb), base_tkt, true);
+        }
         bool sleep_after_turn = false;
         std::string turn_user_text;
         bool force_stock_speech = false;
@@ -2801,12 +2892,13 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     }
                 } else if (answer.empty() && (cfg.routing=="pc" || cfg.routing=="cloud")) {
                     route(cfg.routing);
-                    answer=chat_completion(cfg,text,pc_pairs);
+                    answer=chat_completion(cfg,text,pc_pairs,turn_cues.get());
                 } else if (answer.empty()) {
                     answer="Добавьте ключ Gemini API, чтобы ассистент отвечал на любые вопросы.";
                 }
             }
         }
+        if (turn_cues) turn_cues->stop_for_reply_or_capture();
         if (!running_ || session_abort_) return true;
         if (!service) {
             { std::lock_guard<std::mutex> lk(hist_mu_); last_model_text_=answer; }

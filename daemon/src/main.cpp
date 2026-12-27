@@ -1,6 +1,7 @@
 #include "assistant/gemini_free_tier.hpp"
 #include "assistant/room_light.hpp"
 #include "assistant/speech_policy.hpp"
+#include "assistant/status_cues.hpp"
 #include <sstream>
 #include <set>
 #include "assistant/assistant_intents.hpp"
@@ -6596,6 +6597,7 @@ int main(int argc, char** argv) {
 
         // --- Live Internet Tools ---
         if (name == "web_search") {
+            openstation::StatusCueScheduler::notify_thread_search();
             std::string query = args.get("query") ? args.get("query")->as_str() : "";
             int count = args.get("count") ? args.get("count")->as_int(5) : 5;
             leds.trigger_task_icon("search", 70, 210, 255, 5000);
@@ -6680,6 +6682,7 @@ int main(int argc, char** argv) {
         }
 
         if (name == "fetch_url") {
+            openstation::StatusCueScheduler::notify_thread_search();
             std::string url = args.get("url") ? args.get("url")->as_str() : "";
             bool raw = args.get("raw") ? args.get("raw")->as_bool(false) : false;
             int max_chars = args.get("max_chars") ? args.get("max_chars")->as_int(6000) : 6000;

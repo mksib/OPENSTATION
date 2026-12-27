@@ -424,6 +424,8 @@ if(OPENSTATION_BUILD_TESTS)
     target_link_libraries(session_pair_context_test PRIVATE Threads::Threads)
     openstation_add_test(pc_transport_test tests/pc_transport_test.cpp src/config.cpp)
     target_link_libraries(pc_transport_test PRIVATE Threads::Threads)
+    openstation_add_test(status_cues_test tests/status_cues_test.cpp src/config.cpp)
+    target_link_libraries(status_cues_test PRIVATE Threads::Threads)
     openstation_add_test(custom_speech_test tests/custom_speech_test.cpp
         src/assistant/custom_speech.cpp
         src/config.cpp

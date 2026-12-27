@@ -166,6 +166,7 @@ struct AssistantConfig {
     std::string pc_address;
     std::string pc_model;
     bool pc_tools_enabled = false;
+    bool status_voiceovers_enabled = false;
     std::string pc_api_key;           // write-only Bearer key for PC LLM (never sent to other providers)
     // Ordinary PC chat speech adapters: independent stock/custom selectors.
     std::string stt_backend = "stock"; // stock | custom

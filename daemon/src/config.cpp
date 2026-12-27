@@ -804,6 +804,7 @@ json::Value DaemonConfig::to_json() const {
     ast["pcAddress"] = Value::make_str(assistant.pc_address);
     ast["pcModel"] = Value::make_str(assistant.pc_model);
     ast["pcToolsEnabled"] = Value::make_bool(assistant.pc_tools_enabled);
+    ast["statusVoiceoversEnabled"] = Value::make_bool(assistant.status_voiceovers_enabled);
     ast["pcApiKey"] = Value::make_str("");
     ast["pcApiKeySet"] = Value::make_bool(!assistant.pc_api_key.empty());
     ast["sttBackend"] = Value::make_str(assistant.stt_backend);
@@ -1194,6 +1195,7 @@ void DaemonConfig::from_json(const json::Value& v) {
         if (auto* x = ast->get("pcAddress"); x && x->is_str()) assistant.pc_address = x->as_str();
         if (auto* x = ast->get("pcModel"); x && x->is_str()) assistant.pc_model = x->as_str();
         if (auto* x = ast->get("pcToolsEnabled"); x && x->is_bool()) assistant.pc_tools_enabled = x->as_bool();
+        if (auto* x = ast->get("statusVoiceoversEnabled"); x && x->is_bool()) assistant.status_voiceovers_enabled = x->as_bool();
         if (auto* x = ast->get("sttBackend"); x && x->is_str()) assistant.stt_backend = x->as_str();
         if (auto* x = ast->get("ttsBackend"); x && x->is_str()) assistant.tts_backend = x->as_str();
         auto apply_speech_key = [&](const char* key_name, const char* clear_name, std::string& key_ref) {

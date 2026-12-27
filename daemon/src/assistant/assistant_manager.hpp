@@ -30,6 +30,8 @@
 
 namespace openstation {
 
+class StatusCueScheduler;
+
 enum class AssistantState {
     Idle,
     Connecting,
@@ -240,7 +242,7 @@ private:
     DrainWaitResult speak_custom_tts_pc(uint64_t sid, unsigned turn, const AssistantConfig& cfg,
                                         const std::string& answer, int64_t route_start_ms);
     std::string chat_completion(const AssistantConfig&, const std::string&,
-                                const SessionPairList& prior_pairs = {});
+                                const SessionPairList& prior_pairs = {}, StatusCueScheduler* cues = nullptr);
     void abort_active_session_locked();
     void start_voice_stop_worker();
     void handle_voice_stop(bool bare_stop, uint64_t expected_epoch = UINT64_MAX);

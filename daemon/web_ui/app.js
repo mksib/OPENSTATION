@@ -1438,6 +1438,7 @@
       ast.pcAddress = $("astPcAddress").value.trim();
       ast.pcModel = $("astPcModel").value.trim();
       ast.pcToolsEnabled = $("astPcToolsEnabled")?.checked === true;
+      ast.statusVoiceoversEnabled = $("astStatusVoiceoversEnabled")?.checked === true;
       if ($("astPcApiKeyClear")?.checked) ast.pcApiKey = null;
       else if ($("astPcApiKey")?.value.trim()) ast.pcApiKey = $("astPcApiKey").value.trim();
       ast.sttBackend = $("astSttBackend")?.value === "custom" ? "custom" : "stock";
@@ -2901,6 +2902,7 @@
           $("astPcAddress").value = c.pcAddress || "";
           $("astPcModel").value = c.pcModel || "";
           if ($("astPcToolsEnabled")) $("astPcToolsEnabled").checked = c.pcToolsEnabled === true;
+          if ($("astStatusVoiceoversEnabled")) $("astStatusVoiceoversEnabled").checked = c.statusVoiceoversEnabled === true;
           if ($("astPcApiKey")) {
             $("astPcApiKey").value = "";
             $("astPcApiKey").placeholder = c.pcApiKeySet ? "Ключ сохранён (оставьте пустым, чтобы не менять)" : "Не задан";

@@ -826,6 +826,10 @@
                 <label><input type="checkbox" id="astPcToolsEnabled" /> Разрешить инструменты станции модели на ПК (pcToolsEnabled)</label>
               </div>
               <div class="form-row">
+                <label><input type="checkbox" id="astStatusVoiceoversEnabled" /> Голосовые сигналы «Думаю» и «Ищу» (statusVoiceoversEnabled)</label>
+              </div>
+              <p class="hint">Офлайн-сигналы из встроенного PCM в прошивке (без скачиваний и синтеза во время работы): «Думаю» звучит через 2 с ожидания первого ответа модели на ПК, «Ищу» — один раз за ход при первом веб-поиске или открытии ссылки. По умолчанию выключено. При включении запросы к ПК идут в потоковом режиме (SSE); если ПК не поддерживает поток и отвечает ошибкой, выполняется один повтор обычного JSON-запроса. Ответ или начало прослушивания сразу обрывают сигнал.</p>
+              <div class="form-row">
                 <label for="astPcApiKey">Ключ API ПК (pcApiKey, необязательно)</label>
                 <input type="password" id="astPcApiKey" placeholder="Не задан" autocomplete="new-password" />
               </div>
