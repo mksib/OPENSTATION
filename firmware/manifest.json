@@ -4,15 +4,15 @@
   "channel": "max",
   "device": "yandexstation_2",
   "isBeta": false,
-  "version": "2.0.43-test_7",
+  "version": "2.0.43-test_8",
   "autonomous": true,
-  "changelog": "2.0.43-test_7: Fish TTS как в Home Assistant и официальном SDK — format=mp3, полный ответ, локальный MP3-декод в 24кГц.",
-  "buildTimeUtc": "2026-12-27T17:17:08Z",
+  "changelog": "2.0.43-test_8: потоковый Fish TTS в ответах без инструментов, живые ответы Fish WS в проверке и предпросмотре, корректное прерывание хода, без дублей меток TTS.",
+  "buildTimeUtc": "2026-12-27T18:26:35Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 18368120,
-      "sha256": "54533725fb5a230a9fad90c178a4e9502f18be5686280cdc1d90b9ebc6d395a0",
+      "size": 18401720,
+      "sha256": "cac5c8b87416bd75af5fa01a128fd16b9526ea5e38334eab9b5c9670b244b63e",
       "url": "https://raw.githubusercontent.com/mksib/OPENSTATION/ota/max/firmware/openstationd"
     },
     "bootlogod": {
