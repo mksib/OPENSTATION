@@ -2,6 +2,8 @@
 #include "assistant/room_light.hpp"
 #include "assistant/speech_policy.hpp"
 #include "assistant/status_cues.hpp"
+#include "assistant/external_tools.hpp"
+#include <unordered_set>
 #include <sstream>
 #include <set>
 #include "assistant/assistant_intents.hpp"
@@ -11063,6 +11065,26 @@ fi
         s.screen_retries = leds.screen_recoveries();
         return stability::report(s, kFirmwareVersion);
     };
+    // Known built-in catalog independent of current mode (for 404 vs 403 resolution).
+    std::unordered_set<std::string> http_known_builtins;
+    {
+        AssistantConfig probe_cfg;
+        probe_cfg.agent_mode = true;
+        probe_cfg.agent_orchestrator = true;
+        const json::Value decls = build_tool_decls(probe_cfg, "openai", json::Value::make_arr());
+        if (decls.is_arr()) {
+            for (const auto& d : decls.arr_val) {
+                const auto* n = d.get("name");
+                if (n && n->is_str()) http_known_builtins.insert(n->as_str());
+            }
+        }
+    }
+    auto external_tool_runner = std::make_shared<openstation::ExternalToolRunner>(
+        [execute_tool_fn](const std::string& n, const json::Value& a, const std::atomic<bool>* ab) -> json::Value {
+            return execute_tool_fn(n, a, ab);
+        },
+        [&assistant]() { return assistant.is_active(); },
+        openstation::kExternalToolDefaultTimeoutMs);
     auto http_handler = [&](const HttpRequest& req) -> HttpResponse {
             if (req.method == "GET" && req.path == "/api/system/health") {
                 auto res = HttpResponse::json(health_report().dump(-1));
@@ -11824,6 +11846,30 @@ fi
                 if (!affected_id.empty()) out["id"] = json::Value::make_str(affected_id);
                 return HttpResponse::json(out.dump(-1));
             }
+            if (req.method == "POST" && req.path == "/api/tools/call") {
+                if (!req.origin.empty() && req.origin != "http://" + req.host && req.origin != "https://" + req.host)
+                    return HttpResponse::json("{\"error\":\"origin mismatch\"}", 403);
+                json::Value allow_j = json::Value::make_arr();
+                {
+                    std::lock_guard<std::mutex> lk(cfg_mu);
+                    for (const auto& n : cfg.assistant.http_tool_allowlist)
+                        allow_j.push(json::Value::make_str(n));
+                }
+                std::string ext_name, ext_err;
+                json::Value ext_args = json::Value::make_obj();
+                const int pre_status = openstation::evaluate_external_tool_request(
+                    req.body, !req.body_file.empty(), allow_j,
+                    [&](const std::string& n) { return http_known_builtins.count(n) > 0; },
+                    [&](const std::string& n) { return plugins.has_tool(n); },
+                    ext_name, ext_args, ext_err);
+                if (pre_status != 0) {
+                    json::Value ev = json::Value::make_obj();
+                    ev["error"] = json::Value::make_str(ext_err);
+                    return HttpResponse::json(ev.dump(-1), pre_status);
+                }
+                auto ext_out = external_tool_runner->call(ext_name, ext_args);
+                return HttpResponse::json(ext_out.body.dump(-1), ext_out.status);
+            }
             if (req.method == "POST" && req.path == "/api/config") {
                 json::Value v;
                 if (!json::Parser::parse(req.body, v) || !v.is_obj()) {
@@ -11865,6 +11911,11 @@ fi
                         if (!openstation::validate_search_patch(ast_p, c.assistant, sp_err)) {
                             json::Value ev = json::Value::make_obj();
                             ev["error"] = json::Value::make_str("Параметры поиска: " + sp_err);
+                            return HttpResponse::json(ev.dump(-1), 400);
+                        }
+                        if (!openstation::validate_http_tools_patch(*ast_p, sp_err)) {
+                            json::Value ev = json::Value::make_obj();
+                            ev["error"] = json::Value::make_str("Параметры инструментов HTTP: " + sp_err);
                             return HttpResponse::json(ev.dump(-1), 400);
                         }
                     }
@@ -16405,6 +16456,7 @@ fi
     log_ws_stop.store(true);
     log_ws_cv.notify_all();
     if (log_ws_thread.joinable()) log_ws_thread.join();
+    external_tool_runner->shutdown(); // cancel and join external workers before dependencies shut down
     http.stop();
     {
         std::thread jt;

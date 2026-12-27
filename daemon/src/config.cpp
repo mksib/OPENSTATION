@@ -2,6 +2,7 @@
 #include "system/accessibility_component.hpp"
 #include "assistant/cloud_chat.hpp"
 #include "assistant/speech_adapters.hpp"
+#include "assistant/external_tools.hpp"
 #include "assistant/pc_endpoint.hpp"
 #include "assistant/assistant_voices.hpp"
 #include "hw/face_styles.hpp"
@@ -807,6 +808,11 @@ json::Value DaemonConfig::to_json() const {
     ast["pcModel"] = Value::make_str(assistant.pc_model);
     ast["pcToolsEnabled"] = Value::make_bool(assistant.pc_tools_enabled);
     ast["statusVoiceoversEnabled"] = Value::make_bool(assistant.status_voiceovers_enabled);
+    {
+        Value htl = Value::make_arr();
+        for (const auto& n : assistant.http_tool_allowlist) htl.push(Value::make_str(n));
+        ast["httpToolAllowlist"] = std::move(htl);
+    }
     ast["searchBackend"] = Value::make_str(assistant.search_backend);
     ast["searxngUrl"] = Value::make_str(assistant.searxng_url);
     ast["pcApiKey"] = Value::make_str("");
@@ -1200,6 +1206,13 @@ void DaemonConfig::from_json(const json::Value& v) {
         if (auto* x = ast->get("pcModel"); x && x->is_str()) assistant.pc_model = x->as_str();
         if (auto* x = ast->get("pcToolsEnabled"); x && x->is_bool()) assistant.pc_tools_enabled = x->as_bool();
         if (auto* x = ast->get("statusVoiceoversEnabled"); x && x->is_bool()) assistant.status_voiceovers_enabled = x->as_bool();
+        if (const auto* h = ast->get("httpToolAllowlist")) {
+            assistant.http_tool_allowlist.clear();
+            if (openstation::is_valid_http_tool_allowlist_json(*h)) {
+                for (const auto& el : h->arr_val) assistant.http_tool_allowlist.push_back(el.as_str());
+            }
+            // Invalid stored policy stays empty (fail closed) rather than defaulting to 5 tools.
+        }
         if (auto* x = ast->get("searchBackend"); x && x->is_str()) assistant.search_backend = x->as_str();
         if (auto* x = ast->get("searxngUrl"); x && x->is_str()) assistant.searxng_url = x->as_str();
         if (auto* x = ast->get("sttBackend"); x && x->is_str()) assistant.stt_backend = x->as_str();

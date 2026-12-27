@@ -167,6 +167,7 @@ struct AssistantConfig {
     std::string pc_model;
     bool pc_tools_enabled = false;
     bool status_voiceovers_enabled = false;
+    std::vector<std::string> http_tool_allowlist = {"set_volume", "get_device_status", "set_eq_preset", "music_control", "manage_timer"};
     std::string search_backend = "auto"; // auto | searxng
     std::string searxng_url;
     std::string pc_api_key;           // write-only Bearer key for PC LLM (never sent to other providers)
