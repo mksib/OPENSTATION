@@ -925,6 +925,9 @@ HttpClientResponse perform_single(const HttpClientRequest& req) {
                 body_timed_out = true;
                 break;
             }
+            // EOF-delimited HTTP body (no Content-Length, not chunked): connection close terminates body
+            // even when peer/proxy omits TLS close_notify (common on TTS streams). Framed bodies stay strict.
+            if (content_len < 0 && !is_chunked) break;
             io_incomplete = true;
             break;
         }

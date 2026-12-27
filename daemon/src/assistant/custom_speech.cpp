@@ -227,8 +227,8 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
     req.body = body.dump(-1);
     req.verify_tls = true;
     req.max_redirects = 0;
-    req.timeout_ms = timeout_ms;  // default 45 s segment cap (20 s for endpoint Check)
-    req.idle_timeout_ms = 5000;  // 5 s first-byte / inter-read idle deadline
+    req.timeout_ms = timeout_ms;  // default 45 s segment cap
+    req.idle_timeout_ms = 15000;  // 15 s first-body-chunk / inter-read idle deadline (s3-pro synthesis pauses exceed 5 s)
     req.stream_chunked = true;
     req.max_body_bytes = 8 * 1024 * 1024;
 
@@ -277,9 +277,15 @@ bool stream_tts_pcm(const AssistantConfig& cfg, const std::string& segment,
 
     const auto resp = http_perform(req);
     if (aborted_sink || (abort_req && abort_req->load())) { err = "tts aborted"; return false; }
-    if (resp.headers_rejected) { err = "tts response headers rejected"; return false; }
+    if (resp.headers_rejected) {
+        err = "tts response headers rejected status=" + std::to_string(resp.status_code);
+        return false;
+    }
     if (resp.status_code != 200 || !resp.ok || resp.truncated || has_tail || total_samples == 0) {
-        err = "tts invalid or truncated pcm";
+        err = "tts invalid or truncated pcm: http=" + std::to_string(resp.status_code) +
+              " ok=" + (resp.ok ? "1" : "0") + " trunc=" + (resp.truncated ? "1" : "0") +
+              " samples=" + std::to_string(total_samples) + " odd=" + (has_tail ? "1" : "0") +
+              (resp.error.empty() ? "" : (" (" + resp.error + ")"));
         return false;
     }
     std::vector<int16_t> final_blk = std::move(stashed);

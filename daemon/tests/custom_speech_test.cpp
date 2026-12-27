@@ -340,6 +340,92 @@ int main() {
         }
     }
 
+    // 6) EOF-delimited TTS PCM (no Content-Length, connection close) must stream and finish cleanly.
+    {
+        std::vector<int16_t> src;
+        for (int i = 0; i < 20000; ++i) src.push_back(static_cast<int16_t>((i * 31) % 2000 - 1000));
+        const std::string raw(reinterpret_cast<const char*>(src.data()), src.size() * 2);
+        TcpOnce srv([&](int fd) {
+            (void)read_headers(fd);
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nConnection: close\r\n\r\n");
+            size_t pos = 0;
+            while (pos < raw.size()) {
+                const size_t n = std::min<size_t>(1013, raw.size() - pos);
+                send_all(fd, raw.substr(pos, n));
+                pos += n;
+            }
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1";
+        std::vector<int16_t> got;
+        int end_calls = 0;
+        std::string err;
+        assert(stream_tts_pcm(cfg, "EOF PCM", nullptr,
+            [&](const std::vector<int16_t>& p, bool end_in) {
+                got.insert(got.end(), p.begin(), p.end());
+                if (end_in) ++end_calls;
+                return true;
+            }, err));
+        assert(got == src && end_calls == 1);
+    }
+
+    // 7) Premature close on Content-Length framed PCM body fails strictly and never emits end=true.
+    {
+        const std::string part(2000, '\x2a');
+        TcpOnce srv([&](int fd) {
+            (void)read_headers(fd);
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: 40000\r\nConnection: close\r\n\r\n" + part);
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1";
+        int end_calls = 0;
+        std::string err;
+        assert(!stream_tts_pcm(cfg, "trunc", nullptr,
+            [&](const std::vector<int16_t>&, bool end_in) { if (end_in) ++end_calls; return true; }, err));
+        assert(end_calls == 0);
+        assert(err.find("samples=") != std::string::npos);
+    }
+
+    // 8) Fish Speech native wire format: /v1/tts path triggers model header + text/reference_id/format/sample_rate.
+    {
+        std::vector<int16_t> src(6000, 123);
+        const std::string raw(reinterpret_cast<const char*>(src.data()), src.size() * 2);
+        std::string seen_req;
+        TcpOnce srv([&](int fd) {
+            std::string hdr = read_headers(fd);
+            auto cl_pos = hdr.find("Content-Length:");
+            size_t want_body = 0;
+            if (cl_pos != std::string::npos) want_body = std::stoul(hdr.substr(cl_pos + 15));
+            std::string all = hdr;
+            size_t body_start = hdr.size();
+            while (all.size() < body_start + want_body) {
+                char b[1024];
+                ssize_t n = ::recv(fd, b, sizeof(b), 0);
+                if (n <= 0) break;
+                all.append(b, static_cast<size_t>(n));
+            }
+            seen_req = all;
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: " +
+                         std::to_string(raw.size()) + "\r\nConnection: close\r\n\r\n" + raw);
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1/tts";
+        cfg.tts_api_key = "fish_key_1";
+        cfg.tts_model = "s3-pro";
+        cfg.tts_voice = "933563129e564b19a115bedd57b7406a";
+        std::vector<int16_t> got;
+        std::string err;
+        assert(stream_tts_pcm(cfg, "Привет", nullptr,
+            [&](const std::vector<int16_t>& p, bool) { got.insert(got.end(), p.begin(), p.end()); return true; }, err));
+        assert(got == src);
+        assert(seen_req.rfind("POST /v1/tts HTTP/1.1", 0) == 0);
+        assert(seen_req.find("model: s3-pro\r\n") != std::string::npos);
+        assert(seen_req.find("Authorization: Bearer fish_key_1\r\n") != std::string::npos);
+        assert(seen_req.find("\"reference_id\":\"933563129e564b19a115bedd57b7406a\"") != std::string::npos);
+        assert(seen_req.find("\"sample_rate\":24000") != std::string::npos);
+        assert(seen_req.find("\"format\":\"pcm\"") != std::string::npos);
+    }
+
     std::cout << "custom_speech_test OK\n";
     return 0;
 }

@@ -147,7 +147,7 @@
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "2.0.43-test_1";
+constexpr const char* kFirmwareVersion = "2.0.43-test_2";
 constexpr const char* kBtExplicitOffPath = "/data/local/openstation/.bt_explicit_off";
 constexpr const char* kPostOtaWizardPath = "/data/local/openstation/post_ota_wizard.ver";
 constexpr const char* kLastBootedFwPath = "/data/local/openstation/.last_booted_fw_ver";
@@ -11366,7 +11366,7 @@ fi
                         [&](const std::vector<int16_t>& pcm, bool) -> bool {
                             samples += pcm.size();
                             return true;
-                        }, tts_err, 20000);
+                        }, tts_err, 45000);
                     if (!ok || samples == 0) {
                         return err_json("TTS проверка не прошла: " + (tts_err.empty() ? "пустой ответ" : tts_err), 502);
                     }
@@ -11383,19 +11383,29 @@ fi
                 const uint64_t ticket = 0x59e0000000000000ULL |
                     (static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count()) & 0xffffffffffffULL);
+                // Buffer full synthesis first: never push partial/unsealed audio to the speaker.
+                std::vector<int16_t> pcm_all;
+                pcm_all.reserve(240000);
                 std::atomic<bool> stop_flag{false};
                 std::string tts_err;
-                size_t queued_samples = 0;
                 const bool ok = openstation::stream_tts_pcm(
                     probe_cfg, "Привет, голосовая модель готова к работе", &stop_flag,
-                    [&](const std::vector<int16_t>& pcm, bool end_of_input) -> bool {
-                        if (pcm.empty() && !end_of_input) return true;
-                        audio.play_pcm_tagged(pcm.data(), pcm.size(), 24000, 1, ticket, end_of_input);
-                        queued_samples += pcm.size();
+                    [&](const std::vector<int16_t>& pcm, bool) -> bool {
+                        if (pcm_all.size() + pcm.size() > 60 * 24000) { stop_flag = true; return false; }
+                        pcm_all.insert(pcm_all.end(), pcm.begin(), pcm.end());
                         return true;
                     }, tts_err, 45000);
-                if (!ok || queued_samples == 0) {
+                if (!ok || pcm_all.empty()) {
                     return err_json("Предпрослушка TTS не удалась: " + (tts_err.empty() ? "пустой ответ" : tts_err), 502);
+                }
+                // Full PCM is ready: clear any prior leftover audio, push sealed chunks on one ticket.
+                audio.clear_playback_queue();
+                size_t sent_total = 0;
+                while (sent_total < pcm_all.size()) {
+                    const size_t n = std::min<size_t>(48000, pcm_all.size() - sent_total);
+                    const bool end_flag = (sent_total + n == pcm_all.size());
+                    audio.play_pcm_tagged(pcm_all.data() + sent_total, n, 24000, 1, ticket, end_flag);
+                    sent_total += n;
                 }
                 auto now_ms_local = []() -> int64_t {
                     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -11413,7 +11423,10 @@ fi
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(40));
                 }
-                if (!drained) return err_json("Предпрослушка TTS: воспроизведение не завершилось", 504);
+                if (!drained) {
+                    audio.clear_playback_queue();
+                    return err_json("Предпрослушка TTS: воспроизведение не завершилось", 504);
+                }
                 return HttpResponse::json("{\"ok\":true}", 200);
             }
             if (req.method == "POST" && req.path == "/api/assistant/cloud_models") {
