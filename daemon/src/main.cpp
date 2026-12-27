@@ -147,7 +147,7 @@
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "2.0.43-test_7";
+constexpr const char* kFirmwareVersion = "2.0.43-test_8";
 constexpr const char* kBtExplicitOffPath = "/data/local/openstation/.bt_explicit_off";
 constexpr const char* kPostOtaWizardPath = "/data/local/openstation/post_ota_wizard.ver";
 constexpr const char* kLastBootedFwPath = "/data/local/openstation/.last_booted_fw_ver";
@@ -11423,14 +11423,14 @@ fi
                             }, tts_err, 180000);
                     if (chk_fish) samples = fish_pcm.size();
                     if (!ok || samples == 0) {
-                        const std::string full_err = "TTS проверка не прошла [v2.0.43-test_7]: " +
+                        const std::string full_err = std::string("TTS проверка не прошла [v") + kFirmwareVersion + "]: " +
                             (tts_err.empty() ? "пустой ответ" : tts_err);
                         return err_json(full_err, 502);
                     }
                     json::Value out = json::Value::make_obj();
                     out["ok"] = json::Value::make_bool(true);
                     out["message"] = json::Value::make_str(std::string("TTS работает: получено ") +
-                        std::to_string(samples * 2) + " байт PCM (24 кГц)" + (chk_fish ? " [fish-mp3 v2.0.43-test_7]" : " [v2.0.43-test_7]"));
+                        std::to_string(samples * 2) + " байт PCM (24 кГц)" + (chk_fish ? " [fish-ws-mp3 v" : " [v") + kFirmwareVersion + "]");
                     return HttpResponse::json(out.dump(-1), 200);
                 }
 
