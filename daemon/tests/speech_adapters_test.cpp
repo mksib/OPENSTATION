@@ -148,6 +148,26 @@ int main() {
     check_patch(R"({"sttApiKey":"bad\nkey"})", false);
     check_patch(R"({"sttApiKey":null})", true);
 
+    // Custom STT/TTS route policy: allowed on ordinary pc and cloud (custom API) routes, not service or Live.
+    assert(speech::custom_speech_route_allowed("pc", false));
+    assert(speech::custom_speech_route_allowed("cloud", false));
+    assert(!speech::custom_speech_route_allowed("cloud", true));
+    assert(!speech::custom_speech_route_allowed("live", false));
+    assert(!speech::custom_speech_route_allowed("wyoming", false));
+
+    // Patch validator accepts custom STT/TTS selection when cloud routing is active (URLs validated).
+    {
+        json::Value cloud_full = parse(R"({"assistant":{"routing":"cloud","sttBackend":"custom","sttUrl":"http://192.168.1.20:8000/v1","ttsBackend":"custom","ttsUrl":"http://192.168.1.20:8000/v1"}})");
+        DaemonConfig after = loaded;
+        after.assistant.routing = "cloud";
+        after.from_json(cloud_full);
+        std::string verr;
+        assert(speech::validate_speech_patch(cloud_full.get("assistant"), after.assistant, verr));
+        json::Value bad_full = parse(R"({"assistant":{"sttBackend":"custom","sttUrl":""}})");
+        after.from_json(bad_full);
+        assert(!speech::validate_speech_patch(bad_full.get("assistant"), after.assistant, verr));
+    }
+
     ::unlink(c.path.c_str());
     std::cout << "speech_adapters_test OK\n";
     return 0;

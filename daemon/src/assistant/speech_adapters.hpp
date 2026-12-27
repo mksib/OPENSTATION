@@ -392,4 +392,11 @@ inline bool custom_stt_allow_fallback(bool pcm_nonempty, bool aborted_or_muted) 
     return pcm_nonempty && !aborted_or_muted;
 }
 
+// Custom STT/TTS backends apply to ordinary text LLM routes (local PC or custom API/cloud),
+// never service announcements or native realtime audio sessions.
+inline bool custom_speech_route_allowed(const std::string& routing, bool service) {
+    if (service) return false;
+    return routing == "pc" || routing == "cloud";
+}
+
 } // namespace openstation::speech

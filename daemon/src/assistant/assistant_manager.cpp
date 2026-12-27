@@ -2651,8 +2651,9 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
     }
     const bool service = announcement || style!=SessionStyle::Normal;
     const bool ordinary_pc = (cfg.routing == "pc" && !service);
-    const bool custom_stt = ordinary_pc && cfg.stt_backend == "custom";
-    const bool custom_tts = ordinary_pc && cfg.tts_backend == "custom";
+    const bool custom_speech_route = speech::custom_speech_route_allowed(cfg.routing, service);
+    const bool custom_stt = custom_speech_route && cfg.stt_backend == "custom";
+    const bool custom_tts = custom_speech_route && cfg.tts_backend == "custom";
     const bool oauth_route = (cfg.routing == "chatgpt_oauth");
     const bool live_route = (cfg.routing != "pc" && cfg.routing != "cloud" && !oauth_route);
     const bool gemini = !cfg.gemini_api_key.empty() && live_route;

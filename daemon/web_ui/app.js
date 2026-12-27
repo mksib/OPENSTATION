@@ -347,10 +347,11 @@
     const mode = $("astMode").value;
     $("astPcFields").hidden = mode !== "pc";
     $("astCloudFields").hidden = mode !== "cloud";
+    if ($("astCustomSpeechFields")) $("astCustomSpeechFields").hidden = !(mode === "pc" || mode === "cloud");
     if ($("astChatGptOAuthFields")) $("astChatGptOAuthFields").hidden = mode !== "chatgpt_oauth";
     $("astRouteHint").textContent = ({
-      pc: "Для ответов используется компьютер в домашней сети. Голос распознаёт Gemini.",
-      cloud: "Ниже выберите модель и добавьте её ключ. Для распознавания речи доступны Gemini и DeepSeek.",
+      pc: "Для ответов используется компьютер в домашней сети. STT и TTS можно выбрать ниже (стандартные или свои сервисы).",
+      cloud: "Ниже выберите модель API, адрес и ключ. STT и TTS также можно выбрать ниже (стандартные или свои сервисы).",
       chatgpt_oauth: "Войдите в аккаунт ChatGPT ниже. Ключ API не нужен.",
       openai: "Для голосового диалога через OpenAI Realtime нужен ключ API. Подписка ChatGPT оплачивается отдельно.",
       gemini: "Gemini Live · Только функции Free Tier. При отказе Google локальные команды останутся доступны.",

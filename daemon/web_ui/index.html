@@ -849,6 +849,9 @@
                 <label><input type="checkbox" id="astPcApiKeyClear" /> Удалить сохранённый ключ ПК</label>
               </div>
               <p class="hint">Адрес ПК: старый формат host:port (HTTP) или явный origin http:// / https:// с доменом, IPv4 или [IPv6] (другие пути, логин/пароль в URL, ?query и #fragment запрещены; перенаправления не выполняются). Необязательный ключ pcApiKey отправляется как Bearer только на сервер ПК, хранится скрытым и не выводится в панель. Для инструментов сервер и модель на ПК должны поддерживать function calling (tools): включённые инструменты дают ПК права на управление станцией (музыка, громкость, таймеры, умный дом), поэтому подключайте только доверенный ПК. По http:// запросы и ключ передаются по сети открытым текстом — используйте https:// или изолированную доверенную LAN.</p>
+              <p class="hint">Нужен сервер с API OpenAI по HTTP в доверенной домашней сети. Станция добавит /v1/chat/completions. Текст передаётся без шифрования.</p>
+            </div>
+            <div id="astCustomSpeechFields" hidden>
               <div class="form-row">
                 <label for="astSttBackend">Распознавание речи (STT)</label>
                 <select id="astSttBackend">
@@ -895,7 +898,6 @@
               </div>
               <p class="hint">Форматы: HTTP STT — POST {sttUrl}/v1/audio/transcriptions (WAV 16 кГц mono, model=whisper-1); WS STT — полный Deepgram-совместимый адрес (путь /v1/listen по умолчанию, параметры model/language сохраняются). HTTP TTS — POST {ttsUrl}/v1/audio/speech с response_format=pcm (PCM16 24 кГц потоком, голос по умолчанию alloy, модель tts-1). Ключи: Authorization Bearer для HTTP, Token для WS; пустое поле ключа сохраняет старый, смена адреса (origin) сбрасывает ключ без нового.</p>
               <p class="hint">Локальный запасной вариант: при ошибке своего STT станция один раз пробует GigaAM на сохранённом аудио (без повторной облачной загрузки). При ошибке своего TTS станция озвучивает текущее и следующие предложения штатной речью. При http:// или ws:// речь и ключи передаются по сети без шифрования — используйте только доверенную локальную сеть (для шифрования нужны https:// и wss://).</p>
-              <p class="hint">Нужен сервер с API OpenAI по HTTP в доверенной домашней сети. Станция добавит /v1/chat/completions. Текст передаётся без шифрования.</p>
             </div>
             <div id="astCloudFields" hidden>
               <div class="cloud-custom-tabs-bar">
