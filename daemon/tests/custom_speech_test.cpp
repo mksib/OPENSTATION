@@ -1,5 +1,6 @@
 #include "assistant/custom_speech.hpp"
 #include "assistant/fish_tts_wire.hpp"
+#include "assistant/status_cues.hpp"
 #include "fish_mp3_fixture.hpp"
 #include "net/http_client.hpp"
 #include "utils/base64.hpp"
@@ -79,6 +80,14 @@ static std::string header_val(const std::string& req, const std::string& key) {
     if (p == std::string::npos) return {};
     const auto e = req.find("\r\n", p);
     return req.substr(p + pat.size(), e - p - pat.size());
+}
+
+static void ws_upgrade(int fd, const std::string& req) {
+    const std::string src = header_val(req, "Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    unsigned char sha[20];
+    mbedtls_sha1(reinterpret_cast<const unsigned char*>(src.data()), src.size(), sha);
+    send_all(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+                 b64::encode(sha, 20) + "\r\n\r\n");
 }
 
 static bool ws_send_frame(int fd, uint8_t op, const std::string& payload) {
@@ -272,13 +281,7 @@ int main() {
                 std::lock_guard<std::mutex> lk(mu);
                 upgrade_req = req;
             }
-            std::string key = header_val(req, "Sec-WebSocket-Key");
-            const std::string guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-            unsigned char sha[20];
-            const std::string src = key + guid;
-            mbedtls_sha1(reinterpret_cast<const unsigned char*>(src.data()), src.size(), sha);
-            const std::string accept = b64::encode(sha, 20);
-            send_all(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
+            ws_upgrade(fd, req);
 
             bool partial1_sent = false, final1_sent = false;
             uint8_t op = 0;
@@ -619,6 +622,92 @@ int main() {
         assert(truncated.push(std::string_view(mp3).substr(0, mp3.size() - 1)) && !truncated.finish());
         FishMp3Stream cancelled([](const auto&, bool) { return false; });
         assert(!cancelled.push(mp3) && !cancelled.finish());
+    }
+
+    // First PCM while HTTP SSE is open. If SSE then breaks, cancel Fish without sealing or replay.
+    for (bool break_llm : {false, true}) {
+        using namespace openstation::speech::fish_live;
+        const std::string mp3(reinterpret_cast<const char*>(fish_mp3_fixture::kMono24k), fish_mp3_fixture::kMono24kSize);
+        const std::string first = "First sentence, ready to speak.";
+        const std::string tail = " Last words.";
+        const size_t split = mp3.size() / 2 + 1;
+        std::atomic<bool> first_pcm{false}, llm_done{false};
+        TcpOnce ws([&](int fd) {
+            const auto req = read_headers(fd);
+            assert(req.find("GET /v1/tts/live HTTP/1.1\r\n") == 0);
+            assert(header_val(req, "Authorization") == "Bearer LOOPBACK_KEY");
+            assert(header_val(req, "model") == "s3-pro");
+            ws_upgrade(fd, req);
+            auto expect = [&](const std::string& expected) {
+                uint8_t op;
+                std::string payload;
+                assert(ws_read_client_frame(fd, op, payload) && op == 0x02 && payload == expected);
+            };
+            auto audio = [&](const std::string& bytes) {
+                std::string frame = "\x82\xa5" "event\xa5" "audio\xa5" "audio\xc5";
+                openstation::speech::mp_detail::put_u16be(frame, static_cast<uint16_t>(bytes.size()));
+                assert(ws_send_frame(fd, 0x02, frame + bytes));
+            };
+            expect(start("voice"));
+            expect(event("text", first));
+            expect(event("flush"));
+            audio(mp3.substr(0, split));
+            if (break_llm) {
+                uint8_t op;
+                std::string payload;
+                assert(!ws_read_client_frame(fd, op, payload));
+                return;
+            }
+            expect(event("text", tail));
+            expect(event("stop"));
+            audio(mp3.substr(split));
+            assert(ws_send_frame(fd, 0x02, "\x82\xa5" "event\xa6" "finish\xa6reason\xa4stop"));
+        });
+        TcpOnce llm([&](int fd) {
+            (void)read_headers(fd);
+            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+            auto sse = [&](const std::string& data) {
+                char hex[24];
+                std::snprintf(hex, sizeof(hex), "%zx\r\n", data.size());
+                send_all(fd, hex + data + "\r\n");
+            };
+            sse("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Do not speak this\",\"content\":\"" + first + "\"}}]}\n\n");
+            for (int i = 0; i < 150 && !first_pcm; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            assert(first_pcm);
+            if (break_llm) return;
+            llm_done = true;
+            sse("data: {\"choices\":[{\"delta\":{\"content\":\"" + tail + "\"}}]}\n\ndata: [DONE]\n\n");
+            send_all(fd, "0\r\n\r\n");
+        });
+        AssistantConfig cfg;
+        cfg.tts_url = "http://127.0.0.1:" + std::to_string(ws.port) + "/v1/tts";
+        cfg.tts_api_key = "LOOPBACK_KEY";
+        cfg.tts_model = "s3-pro";
+        cfg.tts_voice = "voice";
+        int seals = 0, failures = 0;
+        FishLiveTts fish(cfg, [&](const auto& pcm, bool end) {
+            if (!llm_done && !pcm.empty()) first_pcm = true;
+            seals += end;
+            return true;
+        }, [] { return false; }, [&] { ++failures; });
+        SseChatAssembler assembler;
+        HttpClientRequest request;
+        request.url = "http://127.0.0.1:" + std::to_string(llm.port);
+        request.stream_chunked = true;
+        request.on_body_chunk = [&](const char* data, size_t n) {
+            if (!assembler.feed(data, n)) return false;
+            if (const auto* reply = assembler.speech_text()) fish.offer(*reply);
+            return true;
+        };
+        const auto response = http_perform(request);
+        if (break_llm) {
+            assert(response.truncated && !assembler.done());
+            fish.cancel();
+            assert(first_pcm && seals == 0 && failures == 1);
+        } else {
+            assert(response.ok && assembler.done());
+            assert(fish.finish(first + tail) && seals == 1 && first_pcm && failures == 0);
+        }
     }
 
     // 13. Fish TTS now requests JSON format="mp3" and returns decoded 24 kHz PCM from audio/mpeg body.

@@ -28,9 +28,12 @@ int main() {
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\"}}]}}]}\n\n"
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"hi\\\"}\"}},{\"index\":1,\"function\":{\"name\":\"url\",\"arguments\":\"rl\\\":\\\"https://e\\\"}\"}}]}}]}\n\n"
             "data: [DONE]\n\n";
-        assert(a.feed(p3.data(), p3.size()));
+        const auto tool_offset = p3.find("data:", p3.find("reasoning"));
+        assert(tool_offset != std::string::npos && a.feed(p3.data(), tool_offset));
+        assert(a.speech_text() && *a.speech_text() == "При");
+        assert(a.feed(p3.data() + tool_offset, p3.size() - tool_offset));
         a.finish();
-        assert(a.done() && a.meaningful());
+        assert(a.done() && a.meaningful() && !a.speech_text());
         auto resp = a.to_chat_response();
         auto dumped = resp.dump(-1);
         json::Value parsed;

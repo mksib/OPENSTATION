@@ -83,6 +83,30 @@ private:
     std::unique_ptr<Decoder> decoder_;
 };
 
+// Single-owner WS worker. offer() never waits for the network or PCM sink.
+class FishLiveTts {
+public:
+    FishLiveTts(const AssistantConfig& cfg, FishMp3Stream::Sink sink, std::function<bool()> interrupted,
+                std::function<void()> on_failure = {});
+    ~FishLiveTts();
+    static bool supported(const AssistantConfig& cfg);
+    void offer(const std::string& answer_so_far);
+    bool finish(const std::string& answer);
+    void cancel();
+private:
+    const char* run();
+    const AssistantConfig& cfg_; // turn snapshot outlives the worker
+    FishMp3Stream::Sink sink_;
+    std::function<bool()> interrupted_;
+    std::function<void()> on_failure_;
+    std::mutex mu_;
+    std::string text_;
+    bool done_ = false, ok_ = false;
+    std::atomic<bool> cancelled_{false};
+    TlsWsClient ws_;
+    std::thread worker_;
+};
+
 // Fish-specific buffered HTTP fetch (no streaming sink): uses full buffered body/chunk decode like OTA downloads.
 // format: "pcm", "wav", or "mp3" (mp3 returns decoded 24 kHz mono PCM). Fills sanitized diag on success and failure.
 bool fetch_fish_tts_buffer(const AssistantConfig& cfg, const std::string& segment,

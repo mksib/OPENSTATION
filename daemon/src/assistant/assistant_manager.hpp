@@ -31,6 +31,7 @@
 namespace openstation {
 
 class StatusCueScheduler;
+class FishLiveTts;
 
 enum class AssistantState {
     Idle,
@@ -232,7 +233,8 @@ private:
     bool route_turn(uint64_t sid, TriggerSource& src, std::string& text,
                     AssistantConfig& cfg, bool announcement, SessionStyle style);
     enum class DrainWaitResult { Drained, LegacyUnconfirmed, Cancelled, Failed, Timeout, Interrupted };
-    DrainWaitResult wait_reply_drain(uint64_t ticket_id, int64_t session_start_ms, int max_session_sec);
+    DrainWaitResult wait_reply_drain(uint64_t ticket_id, int64_t session_start_ms, int max_session_sec,
+                                     bool tagged_pcm = false);
     bool wait_drain_guard_ms(int ms);
     std::vector<int16_t> capture_voice_for_chat(TriggerSource src,
                                                 bool is_followup = false,
@@ -242,7 +244,8 @@ private:
     DrainWaitResult speak_custom_tts_pc(uint64_t sid, unsigned turn, const AssistantConfig& cfg,
                                         const std::string& answer, int64_t route_start_ms);
     std::string chat_completion(const AssistantConfig&, const std::string&,
-                                const SessionPairList& prior_pairs = {}, StatusCueScheduler* cues = nullptr);
+                                const SessionPairList& prior_pairs = {}, StatusCueScheduler* cues = nullptr,
+                                FishLiveTts* fish = nullptr);
     void abort_active_session_locked();
     void start_voice_stop_worker();
     void handle_voice_stop(bool bare_stop, uint64_t expected_epoch = UINT64_MAX);

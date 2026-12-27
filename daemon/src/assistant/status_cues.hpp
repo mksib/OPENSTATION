@@ -54,6 +54,9 @@ public:
     bool saw_sse() const { return saw_data_; }
     bool done() const { return done_; }
     bool meaningful() const { return meaningful_; }
+    const std::string* speech_text() const {
+        return tool_map_.empty() && finish_reason_ != "tool_calls" ? &content_ : nullptr;
+    }
     const std::string& raw() const { return raw_; }
 
     json::Value to_chat_response() const {
