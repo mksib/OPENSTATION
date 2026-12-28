@@ -2264,6 +2264,8 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
     }
 
     bool tools_supported = tools.is_arr() && !tools.arr_val.empty();
+    bool no_tools_retry_done = false;
+    const Value initial_messages = messages;
     std::map<std::string, int> seen_calls;
     constexpr int kMaxCloudToolRounds = 6;
     for (int round = 0; round < kMaxCloudToolRounds; ++round) {
@@ -2285,13 +2287,19 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         req.abort_req = &session_abort_;
         auto response = http_perform(req);
 
-        // If a custom/older cloud model rejects `tools`, retry transparently without tools once.
-        if (response.status_code == 400 && tools_supported && round == 0 &&
-            (response.body.find("tool") != std::string::npos || response.body.find("function") != std::string::npos)) {
-            LOGW("Assistant", "Cloud model rejected tools (HTTP 400); retrying text-only");
-            tools_supported = false;
-            --round;
-            continue;
+        // On first tools-related HTTP 400 retry once without tools and with a text-only prompt,
+        // retaining conversation context (user/assistant text) and Authorization headers.
+        if (response.status_code == 400 && tools_supported && !no_tools_retry_done && cfg.routing != "pc") {
+            std::string low = response.body.substr(0, 8192);
+            for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (low.find("tool") != std::string::npos || low.find("function") != std::string::npos) {
+                LOGW("Assistant", "%s model rejected tools (HTTP 400); retrying text-only", hosted ? "Cloud" : "PC");
+                no_tools_retry_done = true;
+                tools_supported = false;
+                messages = initial_messages;
+                --round;
+                continue;
+            }
         }
         if (response.status_code == 401 || response.status_code == 403)
             return "Провайдер отклонил запрос. Проверьте ключ и доступ к модели.";
