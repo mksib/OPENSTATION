@@ -8611,8 +8611,14 @@
         showToast("Введите долгоживущий токен Home Assistant.", true);
         return;
       }
-      if (!token && url !== saved.url &&
-          !confirm("Использовать сохранённый токен Home Assistant для нового адреса " + url + "?")) return;
+      const sameOrigin = (a, b) => {
+        try { return !a.includes("\\") && new URL(a).origin === new URL(b).origin; }
+        catch { return false; }
+      };
+      if (!token && !sameOrigin(saved.url, url)) {
+        showToast("При смене сервера Home Assistant введите токен заново.", true);
+        return;
+      }
       // Raw value (no trim): leading/trailing whitespace must be rejected, matching config.cpp.
       const mcpUrl = $("haMcpUrl").value;
       const mcpMode = $("haMcpMode").value || "rest";
@@ -8650,8 +8656,8 @@
         }
         return true;
       };
-      if (!isValidMcpUrl(mcpUrl)) {
-        const msg = "Проверьте адрес MCP: http(s):// без логина/пароля, параметров (?/#) и пробелов, до 512 символов.";
+      if (!isValidMcpUrl(mcpUrl) || (mcpUrl && !sameOrigin(mcpUrl, url))) {
+        const msg = "MCP должен использовать тот же протокол, сервер и порт, что и Home Assistant. Проверьте адрес MCP: http(s):// без логина/пароля, параметров (?/#) и пробелов, до 512 символов.";
         if ($("haConnectionStatus")) $("haConnectionStatus").textContent = msg;
         showToast(msg, true);
         return;

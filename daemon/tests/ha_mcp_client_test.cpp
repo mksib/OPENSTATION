@@ -206,6 +206,36 @@ int main() {
         assert(mock.reqs.size() == 4); // init, initialized, list1, list2
         assert(mock.init_count == 1 && mock.notif_count == 1 && mock.list_count == 2);
         for (const auto& r : mock.reqs) assert(r.url == "http://192.168.1.10:8123/custom-mcp");
+        {
+            auto h = ha;
+            h.url = "https://ha.local:443/base";
+            h.token = "dummy";
+            h.mcp_url = "https://HA.local/custom";
+            assert(ha_mcp_effective_url(h) == h.mcp_url);
+            const auto count = mock.reqs.size();
+            for (auto dest : {"https://other/mcp", "http://ha.local/mcp", "https://ha.local:8443/mcp", "https://ha.local@other/mcp"}) {
+                h.mcp_url = dest;
+                assert(ha_mcp_effective_url(h).empty());
+                client.tool_decls(h);
+                assert(mock.reqs.size() == count);
+            }
+            h.mcp_url.clear();
+            auto allowed = [&](const char* body) {
+                Value patch;
+                assert(json::Parser::parse(body, patch));
+                return ha_mcp_patch_allowed(h, patch);
+            };
+            assert(allowed(R"({"mcpUrl":"https://ha.local/mcp"})"));
+            assert(!allowed(R"({"mcpUrl":"https://other/mcp"})"));
+            assert(!allowed(R"({"url":"https://other","mcpUrl":"https://other/mcp"})"));
+            assert(allowed(R"({"url":"https://other","token":"new"})"));
+            assert(allowed(R"({"url":"https://other","clearToken":true})"));
+            assert(!allowed(R"({"url":"https://other","token":"   "})"));
+            assert(!allowed(R"({"url":"https://other","token":"\u0001"})"));
+            assert(ha_mcp_origin("https://[::1]") == "https://[::1]:443");
+            assert(ha_mcp_origin("https://[0:0:0:0:0:0:0:1]:443/mcp") == "https://[::1]:443");
+            assert(ha_mcp_origin("https://[:::1]").empty());
+        }
 
         // No session id from server -> omitted after init too; protocol version still present.
         MockMcp nosess;

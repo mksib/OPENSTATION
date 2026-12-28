@@ -7,6 +7,7 @@
 
 #include "config.hpp"
 #include "net/ha_client.hpp"
+#include "net/ha_origin.hpp"
 #include "net/http_client.hpp"
 #include "utils/json_min.hpp"
 
@@ -26,11 +27,32 @@
 namespace openstation {
 
 inline std::string ha_mcp_effective_url(const HomeAssistantConfig& ha) {
-    if (!ha.mcp_url.empty()) return ha.mcp_url;
+    const auto origin = ha_mcp_origin(ha.url);
+    if (origin.empty()) return {};
+    if (!ha.mcp_url.empty()) return ha_mcp_origin(ha.mcp_url) == origin ? ha.mcp_url : std::string{};
     if (ha.url.empty()) return "";
     const std::string base = ha_normalized_base_url(ha.url);
     if (base.empty()) return "";
     return base + "/api/mcp";
+}
+
+inline bool ha_mcp_patch_allowed(const HomeAssistantConfig& saved, const json::Value& patch) {
+    const auto* url = patch.get("url");
+    const auto* mcp = patch.get("mcpUrl");
+    if (!url && !mcp) return true;
+    if ((url && !url->is_str()) || (mcp && !mcp->is_str())) return false;
+    if (url && url->as_str().size() > 256) return false;
+    const auto base = ha_mcp_origin(url ? url->as_str() : saved.url);
+    const auto target = mcp ? mcp->as_str() : saved.mcp_url;
+    if (url && !url->as_str().empty() && base.empty()) return false;
+    if (!target.empty() && (base.empty() || ha_mcp_origin(target) != base)) return false;
+    if (!url || saved.token.empty() || (!base.empty() && base == ha_mcp_origin(saved.url))) return true;
+    const auto* clear = patch.get("clearToken");
+    const auto* key = patch.get("token");
+    if (clear && clear->is_bool() && clear->as_bool()) return true;
+    if (!key || !key->is_str() || key->as_str().empty() || key->as_str().size() > 2048) return false;
+    for (unsigned char c : key->as_str()) if (c < 33 || c > 126) return false;
+    return true;
 }
 
 inline std::string ha_mcp_lower(std::string s) {

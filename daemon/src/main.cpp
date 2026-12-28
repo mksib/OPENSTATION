@@ -12268,6 +12268,10 @@ fi
                         if (!mute->as_bool() && inputs.mic_hardware_muted())
                             return HttpResponse::json("{\"error\":\"Сначала отпустите кнопку отключения микрофона на станции\"}", 409);
                     }
+                    if (const auto* ha = v.get("homeAssistant"); ha && ha->is_obj() &&
+                        !openstation::ha_mcp_patch_allowed(c.home_assistant, *ha)) {
+                        return HttpResponse::json(R"({"error":"Адрес MCP должен совпадать с сервером Home Assistant. При смене сервера введите токен заново."})", 400);
+                    }
                     c.from_json(v);
                     if (const auto* ast_p = v.get("assistant"); ast_p && ast_p->is_obj()) {
                         std::string sp_err;
