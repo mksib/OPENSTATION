@@ -11293,7 +11293,7 @@ fi
                     speech::same_tts_target(url, tts_provider, cur_ast.tts_url, cur_ast.tts_provider);
                 std::string key = api_key;
                 if (key.empty()) {
-                    if (is_stt == "1") key = cur_ast.stt_api_key;
+                    if (is_stt == "1") { if (speech::same_stt_target(url, cur_ast.stt_url)) key = cur_ast.stt_api_key; }
                     else if (same_tts) key = cur_ast.tts_api_key; // no cross-origin/cross-provider auth reuse
                 }
                 if (!key.empty() && !speech::valid_api_key(key)) {

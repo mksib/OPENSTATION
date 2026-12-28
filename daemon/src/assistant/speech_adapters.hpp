@@ -329,6 +329,14 @@ inline bool validate_ws_stt_url(const std::string& raw, WsSttUrl& out, std::stri
     return true;
 }
 
+inline bool same_stt_target(const std::string& a, const std::string& b) {
+    const auto o = speech_origin(a);
+    if (o.empty() || o != speech_origin(b)) return false;
+    WsSttUrl ws;
+    std::string err;
+    return o.rfind("ws", 0) != 0 || (validate_ws_stt_url(a, ws, err) && validate_ws_stt_url(b, ws, err));
+}
+
 // UTF-8 safe check: position i is a character boundary (not a continuation byte).
 inline bool utf8_boundary_at(const std::string& s, size_t i) {
     if (i >= s.size()) return true;
@@ -616,7 +624,7 @@ inline std::string stt_models_url_for(const std::string& raw) {
     if (!validate_ws_stt_url(raw, wu, err)) return {};
     const auto scheme_end = raw.find("://");
     const std::string rest = raw.substr(scheme_end + 3);
-    const auto slash = rest.find('/');
+    const auto slash = rest.find_first_of("/?");
     const std::string authority = rest.substr(0, slash);
     return std::string(wu.tls ? "https://" : "http://") + authority + "/v1/models";
 }

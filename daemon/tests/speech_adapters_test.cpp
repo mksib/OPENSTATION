@@ -320,6 +320,12 @@ int main() {
     // STT models list URL derivation and custom STT model field.
     assert(speech::stt_models_url_for("http://192.168.1.20:8000/v1") == "http://192.168.1.20:8000/v1/models");
     assert(speech::stt_models_url_for("ws://192.168.1.20:8080/v1/listen") == "http://192.168.1.20:8080/v1/models");
+    assert(speech::same_stt_target("https://stt.local/a", "https://stt.local:443/b"));
+    assert(!speech::same_stt_target("https://stt.local", "https://other.local"));
+    assert(!speech::same_stt_target("https://stt.local", "https://stt.local:444"));
+    assert(!speech::same_stt_target("https://stt.local", "http://stt.local"));
+    assert(!speech::same_stt_target("", ""));
+    assert(speech::stt_models_url_for("wss://host?model=x") == "https://host/v1/models");
     assert(speech::stt_models_url_for("ftp://bad").empty());
     {
         const std::vector<int16_t> pcm16(1600, 0);
