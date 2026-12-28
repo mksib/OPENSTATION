@@ -1127,7 +1127,9 @@ void AssistantManager::feed_audio_16k(const int16_t* samples, size_t count, floa
     std::lock_guard<std::mutex> lk(tx_mu_);
     // Keep the connection backlog intact until it has drained; otherwise the
     // first live microphone callback discards the beginning of the request.
-    size_t cap = (st == AssistantState::Connecting || tx_pcm_.size() > kMaxLivePcmSamples)
+    const bool cloud_wake_listen = st == AssistantState::Listening &&
+        initial_wake_command_.load() && c.routing == "cloud" && !uses_openai(c);
+    size_t cap = (st == AssistantState::Connecting || cloud_wake_listen || tx_pcm_.size() > kMaxLivePcmSamples)
                      ? kMaxConnectingPcmSamples : kMaxLivePcmSamples;
     if (tx_pcm_.size() + count > cap) {
         size_t overflow = tx_pcm_.size() + count - cap;
@@ -1818,7 +1820,21 @@ bool AssistantManager::start_session_internal(TriggerSource src,
     }
 
     set_state(AssistantState::Connecting); // capture the command before playing the chime
-    if (src != TriggerSource::Text && interrupted_session == 0 && c.chime_enabled && cb_.play_wake_chime) {
+    initial_cloud_wake_ = {};
+    const bool initial_cloud_cue_route = src == TriggerSource::WakeWord && interrupted_session == 0 &&
+        c.routing == "cloud" && !uses_openai(c) && style == SessionStyle::Normal && !announcement;
+    if (initial_cloud_cue_route) {
+        initial_cloud_wake_.wake_keywords = cloud_wake_keywords_for(wake_kw, c.kws_keywords);
+        const bool alarm = cb_.is_alarm_ringing && cb_.is_alarm_ringing();
+        if (c.chime_enabled && !alarm && cb_.play_wake_chime_tagged && cb_.audio_drain_info) {
+            const uint64_t ct = 0x5900000000000000ULL + tts_ticket_seq_.fetch_add(1);
+            initial_cloud_wake_.chime_ticket = ct;
+            cb_.play_wake_chime_tagged(ct);
+        } else if (c.chime_enabled && cb_.play_wake_chime) {
+            initial_cloud_wake_.untagged_cue = true;
+            cb_.play_wake_chime(); // keeps legacy alarm clear/queue handling
+        }
+    } else if (src != TriggerSource::Text && interrupted_session == 0 && c.chime_enabled && cb_.play_wake_chime) {
         cb_.play_wake_chime();
     }
 
@@ -2143,9 +2159,11 @@ std::vector<int16_t> AssistantManager::capture_voice_for_chat(TriggerSource src,
                                                               bool is_followup,
                                                               int followup_wait_ms,
                                                               int vad_silence_ms,
-                                                              const std::function<void(const int16_t*, size_t)>& on_batch) {
+                                                              const std::function<void(const int16_t*, size_t)>& on_batch,
+                                                              CloudWakeWindow* cloud_win) {
     set_state(AssistantState::Listening);
     const auto start = steady_now_ms();
+    if (cloud_win && cloud_win->retry) cloud_win->anchor_ms = start; // fresh retry no-voice anchor
     ChatInputWindow speech;
     const bool remote = src == TriggerSource::Remote;
     const int silence_stop_ms = std::clamp(vad_silence_ms, 650, 2000);
@@ -2172,6 +2190,22 @@ std::vector<int16_t> AssistantManager::capture_voice_for_chat(TriggerSource src,
             }
         }
         const auto now = steady_now_ms();
+        if (cloud_win) {
+            if (!cloud_win->cue_done) {
+                bool active = false, found = true;
+                if (cloud_win->cue_mode == CloudCueMode::Tagged && cb_.audio_drain_info) {
+                    const auto info = cb_.audio_drain_info(cloud_win->chime_ticket);
+                    found = info.found;
+                    active = info.found ? (info.state == DrainState::Pending)
+                                        : (cb_.speaker_fifo_active && cb_.speaker_fifo_active());
+                } else if (cloud_win->cue_mode == CloudCueMode::Untagged) {
+                    active = cb_.speaker_fifo_active && cb_.speaker_fifo_active();
+                }
+                cloud_win->poll_cue(now, start, active, found);
+            }
+            if (cloud_win->done(speech, now, last_speech_ms_.load(), silence_stop_ms)) break;
+            continue; // preserve all PCM and WS streaming, never seed from pre-cue activity
+        }
         if (!checked_prebuf) {
             checked_prebuf = true;
             // If speech was already captured during Realtime fallback / wake pre-roll (>450 ms),
@@ -2198,7 +2232,7 @@ std::vector<int16_t> AssistantManager::capture_voice_for_chat(TriggerSource src,
         }
     }
     if (!running_ || session_abort_ || mic_muted_) return {};
-    if (is_followup && !speech.started()) return {};
+    if ((is_followup || (cloud_win && cloud_win->retry)) && !speech.started()) return {};
     return collected;
 }
 
@@ -2701,6 +2735,10 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
     bool auto_followup = false;
     const int64_t route_start_ms = steady_now_ms();
     ArtistRequestContext cloud_artist;
+    const InitialCloudWakeState initial_cloud_wake = initial_cloud_wake_;
+    initial_cloud_wake_ = {};
+    bool cloud_wake_retry = false;
+    int64_t cloud_stt_cutoff_ms = 0;
     for (unsigned turn=0; turn<8 && running_ && !session_abort_; ++turn) {
         route(oauth_route ? "chatgpt_oauth_codex"
                           : (cfg.routing == "pc" || cfg.routing == "cloud" ? cfg.routing : "local"));
@@ -2724,6 +2762,8 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
             }
         } else {
             if (src!=TriggerSource::Text) {
+                bool initial_cloud = false, cloud_retry_now = false, cloud_stt_ok = false;
+                CloudWakeWindow cloud_win;
                 const bool oauth_logged = oauth_route && cb_.is_chatgpt_oauth_logged_in && cb_.is_chatgpt_oauth_logged_in();
                 const bool giga_am_avail = cfg.giga_am_asr_enabled && GigaAmAsr::model_files_available();
                 const bool deepseek_stt = !custom_stt && !giga_am_avail && deepseek_voice::selected(cfg);
@@ -2765,15 +2805,31 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                             custom_stt_failed_start = true; // invalid custom URL -> fallback once on retained PCM
                         }
                     }
-                    std::vector<int16_t> pcm = capture_voice_for_chat(src, auto_followup, fu_ms, cfg.vad_silence_ms, stt_batch_cb);
+                    cloud_retry_now = cloud_wake_retry;
+                    cloud_wake_retry = false; // consume so manual/future turns never inherit retry
+                    initial_cloud = cfg.routing == "cloud" && !uses_openai(cfg) && !service &&
+                        src == TriggerSource::WakeWord && !auto_followup &&
+                        ((turn == 0 && initial_wake_command_.load()) || cloud_retry_now);
+                    if (initial_cloud) {
+                        if (cloud_retry_now) cloud_win.init_retry(cloud_stt_cutoff_ms);
+                        else if (initial_cloud_wake.untagged_cue)
+                            cloud_win.cue_mode = CloudCueMode::Untagged;
+                        else if (initial_cloud_wake.chime_ticket != 0) {
+                            cloud_win.cue_mode = CloudCueMode::Tagged;
+                            cloud_win.chime_ticket = initial_cloud_wake.chime_ticket;
+                        }
+                    }
+                    std::vector<int16_t> pcm = capture_voice_for_chat(src, auto_followup, fu_ms, cfg.vad_silence_ms,
+                        stt_batch_cb, initial_cloud ? &cloud_win : nullptr);
+                    if (initial_cloud) cloud_stt_cutoff_ms = steady_now_ms(); // cutoff immediately before STT
                     if (session_abort_ || !running_ || mic_muted_) return true;
                     if (pcm.empty()) {
-                        ws_stt.reset(); // cancel and join worker on silence
+                        ws_stt.reset(); // cancel and join worker on silence / quiet retry (no finalization)
                         { std::lock_guard<std::mutex> lk(hist_mu_); live_user_text_.clear(); }
-                        if (auto_followup) return true; // clean silent exit after follow-up window
+                        if (auto_followup || cloud_retry_now) return true;
                         answer="Не расслышала команду.";
                     } else if (custom_stt) {
-                        set_state(AssistantState::Thinking);
+                        if (!initial_cloud) set_state(AssistantState::Thinking);
                         std::string stt_err, custom_text;
                         bool stt_ok = false;
                         if (ws_stt) {
@@ -2795,13 +2851,14 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                             if (!stt_ok) LOGW("Assistant", "GigaAM fallback failed after custom STT");
                         }
                         if (session_abort_ || !running_ || mic_muted_) return true;
+                        cloud_stt_ok = stt_ok;
                         if (!stt_ok) {
                             if (auto_followup) return true; // silent exit on follow-up
                             answer = "Не удалось разобрать речь."; // stock local error on initial input
                             force_stock_speech = true;
                         }
                     } else {
-                        set_state(AssistantState::Thinking);
+                        if (!initial_cloud) set_state(AssistantState::Thinking);
                         std::string stt_err;
                         bool stt_ok = false;
                         if (giga_am_avail) {
@@ -2823,6 +2880,7 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                             stt_ok = deepseek_voice::transcribe_whisper(cfg, pcm, text, w_err, &session_abort_) && !trim_str(text).empty();
                             if (!stt_ok && stt_err.empty()) stt_err = w_err;
                         }
+                        cloud_stt_ok = stt_ok;
                         if (!stt_ok) {
                             LOGW("Assistant", "STT failed: %s", stt_err.c_str());
                             if (auto_followup) return true;
@@ -2835,6 +2893,19 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     }
                 }
                 if (session_abort_ || !running_ || mic_muted_) return true;
+                if (initial_cloud) {
+                    const auto act = cloud_wake_transcript_decision(cloud_retry_now, cloud_stt_ok,
+                        text, initial_cloud_wake.wake_keywords);
+                    if (act != CloudWakeAction::Proceed) {
+                        text.clear();
+                        { std::lock_guard<std::mutex> lk(hist_mu_); live_user_text_.clear(); }
+                        if (act == CloudWakeAction::ExitQuietly) return true;
+                        LOGI("Assistant", "Cloud wake name only, waiting once for command");
+                        cloud_wake_retry = true;
+                        continue; // retry once without replaying cue or seeding old wake
+                    }
+                    set_state(AssistantState::Thinking); // ordinary command or real initial error
+                }
                 if (!text.empty()) {
                     // UI history only here; conversation_ is recorded right after snapshot_context() below
                     // so we never send a duplicate user message to Codex and also remember text turns.

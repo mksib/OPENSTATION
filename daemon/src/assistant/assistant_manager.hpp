@@ -30,6 +30,7 @@
 namespace openstation {
 
 class FishLiveTts;
+struct CloudWakeWindow;
 
 enum class AssistantState {
     Idle,
@@ -238,7 +239,8 @@ private:
                                                 bool is_followup = false,
                                                 int followup_wait_ms = 0,
                                                 int vad_silence_ms = 900,
-                                                const std::function<void(const int16_t*, size_t)>& on_batch = {});
+                                                const std::function<void(const int16_t*, size_t)>& on_batch = {},
+                                                CloudWakeWindow* cloud_win = nullptr);
     DrainWaitResult speak_custom_tts(const AssistantConfig& cfg,
                                      const std::string& answer, int64_t route_start_ms);
     std::string chat_completion(const AssistantConfig&, const std::string&,
@@ -346,6 +348,12 @@ private:
     PlaybackDrainTracker drain_tracker_;
     std::atomic<uint64_t> drain_epoch_seq_{0};
     std::atomic<uint64_t> tts_ticket_seq_{1};
+    struct InitialCloudWakeState {
+        uint64_t chime_ticket = 0;
+        bool untagged_cue = false;
+        std::string wake_keywords;
+    };
+    InitialCloudWakeState initial_cloud_wake_; // set before spawn after old join, consumed by session
     std::string last_route_;
 
     // Transcript & telemetry state
