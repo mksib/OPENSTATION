@@ -4,15 +4,15 @@
   "channel": "max",
   "device": "yandexstation_2",
   "isBeta": false,
-  "version": "2.0.43-test_9.1",
+  "version": "2.0.43-test_11",
   "autonomous": true,
-  "changelog": "2.0.43-test_9.1: исправлено сравнение версий OTA с суффиксами test_9/test_10 (числовое сравнение пре-релизов); включает опцию Home Assistant MCP и диагностику Fish TTS WS.",
-  "buildTimeUtc": "2026-12-27T22:58:55Z",
+  "changelog": "2.0.43-test_11: облако слушает команду после сигнала пробуждения, однократный повтор без сигнала, если распознано только имя; пресеты облачного TTS; возврат режима ПК к стандартному.",
+  "buildTimeUtc": "2026-12-28T09:22:26Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 18500008,
-      "sha256": "1f30a6a73d0e783673a25cc352cbcba93e020d3d54db47441ad03e78b3d168f1",
+      "size": 18447512,
+      "sha256": "03dcb77b52115da11fee03afcaca3cf89d8a33bcb6c0f60fd5e918731dd06f68",
       "url": "https://raw.githubusercontent.com/mksib/OPENSTATION/ota/max/firmware/openstationd"
     },
     "bootlogod": {
