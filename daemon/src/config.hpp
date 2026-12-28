@@ -168,6 +168,17 @@ struct AssistantConfig {
     std::vector<std::string> http_tool_allowlist = {"set_volume", "get_device_status", "set_eq_preset", "music_control", "manage_timer"};
     std::string search_backend = "auto"; // auto | searxng
     std::string searxng_url;
+    // Cloud custom speech adapters: independent stock/custom selectors (never applied to PC mode).
+    std::string stt_backend = "stock"; // stock | custom
+    std::string tts_backend = "stock"; // stock | custom
+    std::string tts_provider;           // "", fish, elevenlabs, audiocpp, openai (empty = infer from tts_url)
+    std::string stt_url;               // http(s) OpenAI transcriptions base or ws(s) Deepgram URL
+    std::string stt_model = "whisper-1"; // model field for HTTP multipart STT
+    std::string tts_url;               // http(s) OpenAI speech base
+    std::string stt_api_key;           // write-only via public JSON; raw only in private 0600 save
+    std::string tts_api_key;
+    std::string tts_voice = "alloy";
+    std::string tts_model = "tts-1";
     std::string cloud_provider = "deepseek";
     std::string cloud_workspace;
     std::string cloud_base_url;
