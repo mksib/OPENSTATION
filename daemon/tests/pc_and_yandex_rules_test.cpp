@@ -47,6 +47,22 @@ int main() {
     response.status_code = 401;
     response.body = "Tools";
     REQUIRE(chat_retry(cfg, response, body, true) == ChatRetry::None);
+    cfg.routing = "cloud";
+    response.status_code = 400;
+    for (const char* error : {"Tool calls are unsupported", "FUNCTION calling is not enabled"}) {
+        response.body = error;
+        auto cloud_body = body;
+        cloud_body["messages"] = parsed(R"([{"role":"system","content":"plain"}])");
+        auto downgraded = cloud_body;
+        add_chat_tools(downgraded, tools, false);
+        REQUIRE(downgraded.get("tools") != nullptr);
+        REQUIRE(chat_retry(cfg, response, cloud_body, true) == ChatRetry::TextOnly);
+        auto text_only = downgraded;
+        text_only["messages"] = *cloud_body.get("messages");
+        text_only["tools"] = V::make_arr();
+        REQUIRE(!text_only.get("tools")->arr_val.size());
+        REQUIRE(chat_retry(cfg, response, text_only, false) == ChatRetry::None);
+    }
     std::puts("PC_CHAT_TOOLS_OK");
 
     auto rule = parsed(R"({"id":"night","enabled":true,"name":"Night","trigger":"manual","actions":[

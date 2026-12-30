@@ -2365,8 +2365,6 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
         messages.arr_val[0]["content"] = Value::make_str(std::move(sp));
     }
 
-    // Snapshot the enriched prompt so a tools-less retry keeps conversation context.
-    const Value initial_messages = messages;
     std::map<std::string, int> seen_calls;
     constexpr int kMaxToolRounds = 6;
     for (int round = 0; round < kMaxToolRounds; ++round) {
@@ -2385,8 +2383,6 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
 
         // Never replay a completed action. Only retry explicit format errors
         // before any tools have run, lowering each unsupported feature once.
-        // chat_retry covers the hosted tools-related HTTP 400 text-only retry once:
-        // clearing tools prevents a second tools attempt on subsequent rounds.
         if (round == 0) {
             const auto retry = local_voice::chat_retry(cfg, response, body, with_tools);
             if (retry == local_voice::ChatRetry::SmallerBudget) {
@@ -2395,9 +2391,9 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
                 continue;
             }
             if (retry == local_voice::ChatRetry::TextOnly) {
-                LOGW("Assistant", "%s model rejected tools (HTTP %d); retrying text-only", hosted ? "Cloud" : "PC", response.status_code);
+                if (hosted) LOGW("Assistant", "Cloud model rejected tools (HTTP %d); retrying text-only", response.status_code);
                 tools = Value::make_arr();
-                messages = initial_messages;
+                messages = *body.get("messages");
                 --round;
                 continue;
             }
